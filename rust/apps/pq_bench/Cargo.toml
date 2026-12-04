@@ -9,5 +9,9 @@ edition = "2021"
 # roman/mac/codex/192-bit-configurations at 091607b,
 # built without std and on RustCrypto 0.10 releases).
 sphincs = { git = "https://github.com/valargroup/sphincs.art", rev = "e40093ceed6be95aea37cd1646a929fabba9f3f5", default-features = false }
+# Bonsai (ZPQ-SHA2-160), the scheme the Zcash PQ transparent ZIP proposes, with its `trace`
+# feature, which times each signer phase and counts hashes. Local checkout of valargroup/bonsai
+# branch adam/keystone-trace; the Docker build mounts ~/Documents at the same path.
+zpq-sha2-160 = { path = "../../../../bonsai", default-features = false, features = ["sign", "trace"] }
 # The SHA-256 and SHA-512 that 192-bit leanSphincs uses, for the hashing rows.
 sha2 = { workspace = true, features = ["compress"] }

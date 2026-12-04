@@ -6,13 +6,18 @@
 //! signature is verified, so a broken build fails instead of reporting fast numbers.
 //!
 //! The caller supplies the clock, so the same code times the device and the simulator.
+//!
+//! Bonsai rows also report where the time of each step went, as one `PQTRACE` line per step
+//! through the caller's log callback.
 
 #![no_std]
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
+use core::cell::RefCell;
 use core::ffi::CStr;
+use zpq_sha2_160 as bonsai;
 
 /// The schemes in the order the C side lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,12 +34,28 @@ pub enum Scheme {
     /// subtree; otherwise it drops the bottom `recompute` levels and each signature regenerates
     /// them, trading signing time for memory.
     Lean192 { h: u8, kept: u8, recompute: u8 },
+    /// [`BONSAI_HASH_CALLS`] calls to Bonsai's F, its one-block SHA-256 hash, through the
+    /// signer's own code. Against the SHA-256 row, this shows what the hash wrapper costs.
+    BonsaiF,
+    /// [`BONSAI_HASH_CALLS`] calls to Bonsai's T over two nodes, a tree parent, which is one
+    /// SHA-512 compression.
+    BonsaiT2,
+    /// [`BONSAI_T53_CALLS`] calls to Bonsai's T over 53 nodes, compressing a one-time public key,
+    /// which is nine SHA-512 compressions.
+    BonsaiT53,
+    /// Bonsai (ZPQ-SHA2-160). Regular keys build a 512-leaf top tree, as hardware wallets and
+    /// phones do; custody keys build all 65,536 leaves, as busy servers do.
+    Bonsai { custody: bool },
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 5] = [
+    pub const ALL: [Scheme; 10] = [
         Scheme::Sha256,
         Scheme::Sha512,
+        Scheme::BonsaiF,
+        Scheme::BonsaiT2,
+        Scheme::BonsaiT53,
+        Scheme::Bonsai { custody: false },
         Scheme::Lean192 {
             h: 20,
             kept: 8,
@@ -50,6 +71,8 @@ impl Scheme {
             kept: 8,
             recompute: 4,
         },
+        // Last, since its key setup takes minutes.
+        Scheme::Bonsai { custody: true },
     ];
 
     /// A short name that fits a table row on the device screen, NUL-terminated for C.
@@ -73,32 +96,72 @@ impl Scheme {
                 recompute: 4,
             } => c"lean192 wots h20 b8 cache-4",
             Scheme::Lean192 { .. } => c"lean192 (unlisted)",
+            Scheme::BonsaiF => c"bonsai F",
+            Scheme::BonsaiT2 => c"bonsai T 2 nodes",
+            Scheme::BonsaiT53 => c"bonsai T 53 nodes",
+            Scheme::Bonsai { custody: false } => c"bonsai regular",
+            Scheme::Bonsai { custody: true } => c"bonsai custody",
+        }
+    }
+
+    /// For a hashing row, how many compression blocks its sign step runs, so the screen can
+    /// show the time per block; `None` for a signature scheme.
+    pub fn blocks(self) -> Option<u32> {
+        match self {
+            Scheme::Sha256 | Scheme::Sha512 => Some(HASH_BLOCKS),
+            Scheme::BonsaiF | Scheme::BonsaiT2 => Some(BONSAI_HASH_CALLS),
+            Scheme::BonsaiT53 => Some(BONSAI_T53_CALLS * 9),
+            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } => None,
+        }
+    }
+
+    /// For a hashing row, the size of one of its blocks in bytes.
+    pub fn block_bytes(self) -> Option<u32> {
+        match self {
+            Scheme::Sha256 | Scheme::BonsaiF => Some(64),
+            Scheme::Sha512 | Scheme::BonsaiT2 | Scheme::BonsaiT53 => Some(128),
+            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } => None,
         }
     }
 
     /// Runs `iterations` key generations, signatures and verifications. `progress` is called
-    /// before each step, outside the timed part.
+    /// before each step and `log` after it, both outside the timed part. `log` gets one
+    /// `PQTRACE` line per step for schemes that break their time down.
     pub fn run(
         self,
         iterations: u32,
         now_ns: &mut dyn FnMut() -> u64,
         progress: &mut dyn FnMut(Step, u32),
+        log: &mut dyn FnMut(&str),
     ) -> Result<Report, Error> {
+        let name = self.name().to_str().unwrap_or("?");
+        let mut run = Run {
+            name,
+            iterations,
+            now_ns,
+            progress,
+            log,
+        };
         match self {
-            Scheme::Sha256 => measure(&Sha256Blocks, iterations, now_ns, progress),
-            Scheme::Sha512 => measure(&Sha512Blocks, iterations, now_ns, progress),
-            Scheme::Lean192 { h, kept, recompute } => measure(
-                &Lean192::new(h, kept, recompute),
-                iterations,
-                now_ns,
-                progress,
-            ),
+            Scheme::Sha256 => run.measure(&Sha256Blocks),
+            Scheme::Sha512 => run.measure(&Sha512Blocks),
+            Scheme::Lean192 { h, kept, recompute } => {
+                run.measure(&Lean192::new(h, kept, recompute))
+            }
+            Scheme::BonsaiF => run.measure(&BonsaiHash::F),
+            Scheme::BonsaiT2 => run.measure(&BonsaiHash::T { nodes: 2 }),
+            Scheme::BonsaiT53 => run.measure(&BonsaiHash::T { nodes: 53 }),
+            Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
         }
     }
 }
 
 /// Compressions the hashing rows time in their sign step.
 pub const HASH_BLOCKS: u32 = 10_000;
+/// Calls the Bonsai F and two-node T rows time in their sign step.
+pub const BONSAI_HASH_CALLS: u32 = 10_000;
+/// Calls the Bonsai 53-node T row times in its sign step, nine compressions each.
+pub const BONSAI_T53_CALLS: u32 = 1_000;
 
 /// The step a run is about to start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,10 +207,20 @@ trait Bench {
 
     fn signature_bytes(&self) -> usize;
     fn public_key_bytes(&self) -> usize;
-    /// Derives a signing key from fixed seeds and computes its public key.
-    fn keygen(&self, iteration: u32) -> (Self::SigningKey, Self::VerifyingKey);
-    fn sign(&self, key: Self::SigningKey) -> Self::Signature;
+    /// Derives a signing key from fixed seeds and computes its public key. `now_ns` is the
+    /// run's clock, for schemes that time their own phases.
+    fn keygen(
+        &self,
+        iteration: u32,
+        now_ns: &mut dyn FnMut() -> u64,
+    ) -> (Self::SigningKey, Self::VerifyingKey);
+    fn sign(&self, key: Self::SigningKey, now_ns: &mut dyn FnMut() -> u64) -> Self::Signature;
     fn verify(&self, key: &Self::VerifyingKey, signature: &Self::Signature) -> bool;
+    /// Where the last `step` spent its time, as `key=value` fields, or empty for a scheme that
+    /// does not break its time down.
+    fn trace(&self, _step: Step) -> String {
+        String::new()
+    }
 }
 
 /// 32 seed bytes that differ per iteration and per seed role.
@@ -172,11 +245,19 @@ impl Bench for Sha256Blocks {
         0
     }
 
-    fn keygen(&self, _iteration: u32) -> (Self::SigningKey, Self::VerifyingKey) {
+    fn keygen(
+        &self,
+        _iteration: u32,
+        _now_ns: &mut dyn FnMut() -> u64,
+    ) -> (Self::SigningKey, Self::VerifyingKey) {
         (SHA256_IV, SHA256_IV)
     }
 
-    fn sign(&self, mut state: Self::SigningKey) -> Self::Signature {
+    fn sign(
+        &self,
+        mut state: Self::SigningKey,
+        _now_ns: &mut dyn FnMut() -> u64,
+    ) -> Self::Signature {
         let block = sha2::digest::generic_array::GenericArray::from([0x5a; 64]);
         for _ in 0..HASH_BLOCKS {
             sha2::compress256(&mut state, core::slice::from_ref(&block));
@@ -211,11 +292,19 @@ impl Bench for Sha512Blocks {
         0
     }
 
-    fn keygen(&self, _iteration: u32) -> (Self::SigningKey, Self::VerifyingKey) {
+    fn keygen(
+        &self,
+        _iteration: u32,
+        _now_ns: &mut dyn FnMut() -> u64,
+    ) -> (Self::SigningKey, Self::VerifyingKey) {
         (SHA512_IV, SHA512_IV)
     }
 
-    fn sign(&self, mut state: Self::SigningKey) -> Self::Signature {
+    fn sign(
+        &self,
+        mut state: Self::SigningKey,
+        _now_ns: &mut dyn FnMut() -> u64,
+    ) -> Self::Signature {
         let block = sha2::digest::generic_array::GenericArray::from([0x5a; 128]);
         for _ in 0..HASH_BLOCKS {
             sha2::compress512(&mut state, core::slice::from_ref(&block));
@@ -274,11 +363,15 @@ impl Bench for Lean192 {
         sphincs::level192::PUB_KEY_SIZE
     }
 
-    fn keygen(&self, iteration: u32) -> (Self::SigningKey, Self::VerifyingKey) {
+    fn keygen(
+        &self,
+        iteration: u32,
+        _now_ns: &mut dyn FnMut() -> u64,
+    ) -> (Self::SigningKey, Self::VerifyingKey) {
         sphincs::level192::key_gen_with_cache(&self.config, &seed(8, iteration), self.cache)
     }
 
-    fn sign(&self, key: Self::SigningKey) -> Self::Signature {
+    fn sign(&self, key: Self::SigningKey, _now_ns: &mut dyn FnMut() -> u64) -> Self::Signature {
         sphincs::level192::sign(&key, &MESSAGE).expect("a fresh key has signatures left")
     }
 
@@ -287,48 +380,256 @@ impl Bench for Lean192 {
     }
 }
 
-fn measure<B: Bench>(
-    bench: &B,
+/// One scheme's run: its name for the log, and the caller's clock and callbacks.
+struct Run<'a> {
+    name: &'a str,
     iterations: u32,
-    now_ns: &mut dyn FnMut() -> u64,
-    progress: &mut dyn FnMut(Step, u32),
-) -> Result<Report, Error> {
-    if iterations == 0 {
-        return Err(Error::NoIterations);
+    now_ns: &'a mut dyn FnMut() -> u64,
+    progress: &'a mut dyn FnMut(Step, u32),
+    log: &'a mut dyn FnMut(&str),
+}
+
+impl Run<'_> {
+    fn measure<B: Bench>(&mut self, bench: &B) -> Result<Report, Error> {
+        if self.iterations == 0 {
+            return Err(Error::NoIterations);
+        }
+        let count = self.iterations as usize;
+        let (mut keygen, mut sign, mut verify) = (
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+        );
+        for iteration in 0..self.iterations {
+            (self.progress)(Step::Keygen, iteration);
+            let start = (self.now_ns)();
+            let (key, public) = bench.keygen(iteration, self.now_ns);
+            let elapsed = (self.now_ns)() - start;
+            keygen.push(elapsed);
+            self.trace(bench, Step::Keygen, iteration, elapsed);
+
+            (self.progress)(Step::Sign, iteration);
+            let start = (self.now_ns)();
+            let signature = bench.sign(key, self.now_ns);
+            let elapsed = (self.now_ns)() - start;
+            sign.push(elapsed);
+            self.trace(bench, Step::Sign, iteration, elapsed);
+
+            (self.progress)(Step::Verify, iteration);
+            let start = (self.now_ns)();
+            let valid = bench.verify(&public, &signature);
+            let elapsed = (self.now_ns)() - start;
+            verify.push(elapsed);
+            self.trace(bench, Step::Verify, iteration, elapsed);
+            if !valid {
+                return Err(Error::VerifyFailed);
+            }
+        }
+        Ok(Report {
+            iterations: self.iterations,
+            keygen: stats(&mut keygen),
+            sign: stats(&mut sign),
+            verify: stats(&mut verify),
+            signature_bytes: bench.signature_bytes(),
+            public_key_bytes: bench.public_key_bytes(),
+        })
     }
-    let count = iterations as usize;
-    let (mut keygen, mut sign, mut verify) = (
-        Vec::with_capacity(count),
-        Vec::with_capacity(count),
-        Vec::with_capacity(count),
-    );
-    for iteration in 0..iterations {
-        progress(Step::Keygen, iteration);
-        let start = now_ns();
-        let (key, public) = bench.keygen(iteration);
-        keygen.push(now_ns() - start);
 
-        progress(Step::Sign, iteration);
-        let start = now_ns();
-        let signature = bench.sign(key);
-        sign.push(now_ns() - start);
+    /// Logs one `PQTRACE` line for a step that broke its time down.
+    fn trace<B: Bench>(&mut self, bench: &B, step: Step, iteration: u32, total_ns: u64) {
+        let fields = bench.trace(step);
+        if fields.is_empty() {
+            return;
+        }
+        let step = match step {
+            Step::Keygen => "keygen",
+            Step::Sign => "sign",
+            Step::Verify => "verify",
+        };
+        (self.log)(&format!(
+            "PQTRACE {} {step} it={} total_us={} {fields}",
+            self.name.replace(' ', "-"),
+            iteration + 1,
+            us(total_ns),
+        ));
+    }
+}
 
-        progress(Step::Verify, iteration);
-        let start = now_ns();
-        let valid = bench.verify(&public, &signature);
-        verify.push(now_ns() - start);
-        if !valid {
-            return Err(Error::VerifyFailed);
+fn us(ns: u64) -> u64 {
+    ns / 1_000
+}
+
+/// Bonsai's F or T on their own, timed through the signer's code.
+enum BonsaiHash {
+    F,
+    T { nodes: usize },
+}
+
+impl Bench for BonsaiHash {
+    type SigningKey = ();
+    type VerifyingKey = ();
+    type Signature = [u8; 20];
+
+    fn signature_bytes(&self) -> usize {
+        0
+    }
+
+    fn public_key_bytes(&self) -> usize {
+        0
+    }
+
+    fn keygen(&self, _iteration: u32, _now_ns: &mut dyn FnMut() -> u64) -> ((), ()) {
+        ((), ())
+    }
+
+    fn sign(&self, _key: (), now_ns: &mut dyn FnMut() -> u64) -> [u8; 20] {
+        match self {
+            BonsaiHash::F => bonsai::trace::time_f(BONSAI_HASH_CALLS, now_ns).1,
+            BonsaiHash::T { nodes: 53 } => bonsai::trace::time_t(BONSAI_T53_CALLS, 53, now_ns).1,
+            BonsaiHash::T { nodes } => bonsai::trace::time_t(BONSAI_HASH_CALLS, *nodes, now_ns).1,
         }
     }
-    Ok(Report {
-        iterations,
-        keygen: stats(&mut keygen),
-        sign: stats(&mut sign),
-        verify: stats(&mut verify),
-        signature_bytes: bench.signature_bytes(),
-        public_key_bytes: bench.public_key_bytes(),
-    })
+
+    /// Checks the hashing ran, as the SHA rows do: the inputs are 0x3c bytes.
+    fn verify(&self, _key: &(), output: &[u8; 20]) -> bool {
+        output != &[0x3c; 20]
+    }
+}
+
+/// Bonsai key setup, signing and verification, traced phase by phase.
+struct Bonsai {
+    mode: bonsai::KeyMode,
+    /// The fields of the last keygen, sign and verify, for [`Bench::trace`].
+    traces: RefCell<[String; 3]>,
+}
+
+impl Bonsai {
+    fn new(custody: bool) -> Self {
+        Self {
+            mode: if custody {
+                bonsai::KeyMode::Custody
+            } else {
+                bonsai::KeyMode::Regular
+            },
+            traces: RefCell::new([String::new(), String::new(), String::new()]),
+        }
+    }
+
+    fn keep(&self, step: Step, fields: String) {
+        self.traces.borrow_mut()[step as usize] = fields;
+    }
+}
+
+/// Bonsai's hash counters since the last reset, as `key=value` fields.
+fn bonsai_counts() -> String {
+    let c = bonsai::trace::counts();
+    format!(
+        "F={} T={} Tblk={} dig={} msg={}",
+        c.f, c.t, c.t_blocks, c.digits, c.message_digests
+    )
+}
+
+/// Bonsai's 20-byte seeds, from the same fixed seeds as the other schemes.
+fn bonsai_seed(role: u8, iteration: u32) -> [u8; 20] {
+    seed(role, iteration)[..20]
+        .try_into()
+        .expect("32 seed bytes hold 20")
+}
+
+impl Bench for Bonsai {
+    type SigningKey = bonsai::SigningKey;
+    type VerifyingKey = [u8; bonsai::PUBLIC_KEY_BYTES];
+    type Signature = [u8; bonsai::SIGNATURE_BYTES];
+
+    fn signature_bytes(&self) -> usize {
+        bonsai::SIGNATURE_BYTES
+    }
+
+    fn public_key_bytes(&self) -> usize {
+        bonsai::PUBLIC_KEY_BYTES
+    }
+
+    fn keygen(
+        &self,
+        iteration: u32,
+        now_ns: &mut dyn FnMut() -> u64,
+    ) -> (Self::SigningKey, Self::VerifyingKey) {
+        bonsai::trace::reset();
+        let (key, trace) = bonsai::SigningKey::from_seeds_traced(
+            self.mode,
+            bonsai_seed(9, iteration),
+            bonsai_seed(10, iteration),
+            bonsai_seed(11, iteration),
+            now_ns,
+        );
+        let top = trace.top;
+        let phases = trace.secrets_ns + top.leaves_ns + top.merkle_ns + top.pruned_ns;
+        self.keep(
+            Step::Keygen,
+            format!(
+                "secrets_us={} leaves_us={} merkle_us={} pruned_us={} phases_us={} {}",
+                us(trace.secrets_ns),
+                us(top.leaves_ns),
+                us(top.merkle_ns),
+                us(top.pruned_ns),
+                us(phases),
+                bonsai_counts(),
+            ),
+        );
+        let public = key.public_key();
+        (key, public)
+    }
+
+    fn sign(&self, key: Self::SigningKey, now_ns: &mut dyn FnMut() -> u64) -> Self::Signature {
+        bonsai::trace::reset();
+        let (signature, t) = key.sign_traced(&MESSAGE, now_ns);
+        let mut fields = format!(
+            "rand_us={} rand_tries={} fors_us={}",
+            us(t.randomizer_ns),
+            t.randomizer_tries,
+            us(t.fors_ns)
+        );
+        let mut phases = t.randomizer_ns + t.fors_ns + t.paths_ns;
+        for layer in 0..3 {
+            fields += &format!(
+                " w{layer}_search_us={} w{layer}_tries={} w{layer}_chain_us={}",
+                us(t.wots_search_ns[layer]),
+                t.wots_tries[layer],
+                us(t.wots_chains_ns[layer]),
+            );
+            phases += t.wots_search_ns[layer] + t.wots_chains_ns[layer];
+            if let Some(tree) = t.lower_trees.get(layer) {
+                fields += &format!(
+                    " t{layer}_leaves_us={} t{layer}_merkle_us={} t{layer}_pruned_us={}",
+                    us(tree.leaves_ns),
+                    us(tree.merkle_ns),
+                    us(tree.pruned_ns),
+                );
+                phases += tree.leaves_ns + tree.merkle_ns + tree.pruned_ns;
+            }
+        }
+        fields += &format!(
+            " paths_us={} phases_us={} {}",
+            us(t.paths_ns),
+            us(phases),
+            bonsai_counts()
+        );
+        self.keep(Step::Sign, fields);
+        signature
+    }
+
+    fn verify(&self, key: &Self::VerifyingKey, signature: &Self::Signature) -> bool {
+        bonsai::trace::reset();
+        let valid = bonsai::verify(key, &MESSAGE, signature);
+        self.keep(Step::Verify, bonsai_counts());
+        valid
+    }
+
+    /// The fields kept by the last `step`. The run's total is in the line already, so the time
+    /// outside the timed phases is `total_us - phases_us`.
+    fn trace(&self, step: Step) -> String {
+        core::mem::take(&mut self.traces.borrow_mut()[step as usize])
+    }
 }
 
 fn stats(samples: &mut [u64]) -> Stats {
@@ -362,17 +663,66 @@ mod tests {
     #[test]
     fn every_scheme_signs_and_verifies() {
         for scheme in Scheme::ALL {
+            // A custody key builds 65,536 one-time keys, so one round is enough.
+            let iterations = if scheme == (Scheme::Bonsai { custody: true }) {
+                1
+            } else {
+                2
+            };
             let mut steps = Vec::new();
+            let mut lines = Vec::new();
             let report = scheme
-                .run(2, &mut fake_clock(), &mut |step, iteration| {
-                    steps.push((step, iteration))
-                })
+                .run(
+                    iterations,
+                    &mut fake_clock(),
+                    &mut |step, iteration| steps.push((step, iteration)),
+                    &mut |line| lines.push(String::from(line)),
+                )
                 .unwrap();
-            assert_eq!(report.iterations, 2, "{:?}", scheme.name());
-            assert_eq!(report.sign.median_ns, 1_000, "{:?}", scheme.name());
-            assert_eq!(steps.len(), 6, "{:?}", scheme.name());
-            assert_eq!(steps[4], (Step::Sign, 1), "{:?}", scheme.name());
+            assert_eq!(report.iterations, iterations, "{:?}", scheme.name());
+            // Schemes that time their own phases read the clock inside the step as well.
+            assert!(report.sign.median_ns >= 1_000, "{:?}", scheme.name());
+            assert_eq!(steps.len(), 3 * iterations as usize, "{:?}", scheme.name());
+            assert_eq!(
+                steps[3 * iterations as usize - 2],
+                (Step::Sign, iterations - 1),
+                "{:?}",
+                scheme.name()
+            );
+            if matches!(scheme, Scheme::Bonsai { .. }) {
+                assert_eq!(lines.len(), 3 * iterations as usize, "{:?}", scheme.name());
+                assert!(lines.iter().all(|line| line.starts_with("PQTRACE bonsai-")));
+            } else {
+                assert!(lines.is_empty(), "{:?}", scheme.name());
+            }
         }
+    }
+
+    #[test]
+    fn bonsai_sign_trace_names_every_phase() {
+        let mut lines = Vec::new();
+        Scheme::Bonsai { custody: false }
+            .run(1, &mut fake_clock(), &mut |_, _| {}, &mut |line| {
+                lines.push(String::from(line))
+            })
+            .unwrap();
+        let sign = lines.iter().find(|line| line.contains(" sign ")).unwrap();
+        for field in [
+            "rand_tries=",
+            "fors_us=",
+            "w0_tries=",
+            "t0_leaves_us=",
+            "t1_merkle_us=",
+            "w2_chain_us=",
+            "paths_us=",
+            "phases_us=",
+            "F=",
+            "Tblk=",
+        ] {
+            assert!(sign.contains(field), "{field} missing from {sign}");
+        }
+        // The top layer's tree is prepared at key setup, so it has no rebuild fields.
+        assert!(!sign.contains("t2_"));
     }
 
     #[test]
@@ -382,9 +732,9 @@ mod tests {
                 continue;
             };
             let bench = Lean192::new(h, kept, recompute);
-            let (key, public) = bench.keygen(0);
+            let (key, public) = bench.keygen(0, &mut fake_clock());
             assert_eq!(public.to_bytes().len(), 48, "{:?}", scheme.name());
-            let signature = bench.sign(key).to_bytes();
+            let signature = bench.sign(key, &mut fake_clock()).to_bytes();
             assert_eq!(
                 signature.len(),
                 bench.signature_bytes(),
