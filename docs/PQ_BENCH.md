@@ -18,10 +18,9 @@ Every run derives keys from fixed seeds and signs a fixed message, so runs repea
 signature is verified; a failure is reported as an error, not as a time. Production builds do
 not contain the benchmark.
 
-The Bonsai rows use a local checkout of valargroup/bonsai at `~/Documents/bonsai`, branch
-`adam/keystone-trace`, which adds the `trace` feature: the same keys and signatures, plus each
-phase's time and a count of every hash. The Docker build mounts `~/Documents` at the same path,
-so the path dependency resolves inside it too.
+The Bonsai rows use valargroup/bonsai branch `adam/keystone-trace` (pinned by commit), which adds
+the `trace` feature: the same keys and signatures, plus each phase's time and a count of every
+hash.
 
 The `sphincs` dependency is valargroup/sphincs.art branch `roman/mac/claude/no-std-keystone-192-cache`:
 the experimental 192-bit family and its bounded tree cache from branch
