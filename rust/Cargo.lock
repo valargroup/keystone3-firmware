@@ -6099,9 +6099,8 @@ dependencies = [
 [[package]]
 name = "zpq-sha2-160"
 version = "0.1.0"
-source = "git+https://github.com/valargroup/bonsai?rev=d5fe969251daa5f2927e30cc5ed4cf2abc98a538#d5fe969251daa5f2927e30cc5ed4cf2abc98a538"
+source = "git+https://github.com/valargroup/bonsai?rev=f11bdb61ed505a562a53ac60bdc86aac062591bb#f11bdb61ed505a562a53ac60bdc86aac062591bb"
 dependencies = [
- "hmac 0.12.1",
  "sha2 0.10.9",
  "zeroize",
 ]

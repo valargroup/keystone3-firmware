@@ -17,6 +17,7 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::cell::RefCell;
 use core::ffi::CStr;
+use sha2::Digest;
 use zpq_sha2_160 as bonsai;
 
 /// The schemes in the order the C side lists them.
@@ -43,18 +44,23 @@ pub enum Scheme {
     /// [`BONSAI_T53_CALLS`] calls to Bonsai's T over 53 nodes, compressing a one-time public key,
     /// which is nine SHA-512 compressions.
     BonsaiT53,
+    /// [`BONSAI_HASH_CALLS`] bare SHA-512 compressions through the core Bonsai's signer uses,
+    /// lib25519's Cortex-M4 assembly with Bonsai's `sha512-m4-asm` feature. Against the SHA-512
+    /// row this shows the core's speed, and against the T rows what the T wrapper costs.
+    BonsaiCore,
     /// Bonsai (ZPQ-SHA2-160). Regular keys build a 512-leaf top tree, as hardware wallets and
     /// phones do; custody keys build all 65,536 leaves, as busy servers do.
     Bonsai { custody: bool },
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 10] = [
+    pub const ALL: [Scheme; 11] = [
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
         Scheme::BonsaiT2,
         Scheme::BonsaiT53,
+        Scheme::BonsaiCore,
         Scheme::Bonsai { custody: false },
         Scheme::Lean192 {
             h: 20,
@@ -99,6 +105,7 @@ impl Scheme {
             Scheme::BonsaiF => c"bonsai F",
             Scheme::BonsaiT2 => c"bonsai T 2 nodes",
             Scheme::BonsaiT53 => c"bonsai T 53 nodes",
+            Scheme::BonsaiCore => c"bonsai SHA-512 core",
             Scheme::Bonsai { custody: false } => c"bonsai regular",
             Scheme::Bonsai { custody: true } => c"bonsai custody",
         }
@@ -109,7 +116,7 @@ impl Scheme {
     pub fn blocks(self) -> Option<u32> {
         match self {
             Scheme::Sha256 | Scheme::Sha512 => Some(HASH_BLOCKS),
-            Scheme::BonsaiF | Scheme::BonsaiT2 => Some(BONSAI_HASH_CALLS),
+            Scheme::BonsaiF | Scheme::BonsaiT2 | Scheme::BonsaiCore => Some(BONSAI_HASH_CALLS),
             Scheme::BonsaiT53 => Some(BONSAI_T53_CALLS * 9),
             Scheme::Lean192 { .. } | Scheme::Bonsai { .. } => None,
         }
@@ -119,7 +126,7 @@ impl Scheme {
     pub fn block_bytes(self) -> Option<u32> {
         match self {
             Scheme::Sha256 | Scheme::BonsaiF => Some(64),
-            Scheme::Sha512 | Scheme::BonsaiT2 | Scheme::BonsaiT53 => Some(128),
+            Scheme::Sha512 | Scheme::BonsaiT2 | Scheme::BonsaiT53 | Scheme::BonsaiCore => Some(128),
             Scheme::Lean192 { .. } | Scheme::Bonsai { .. } => None,
         }
     }
@@ -151,6 +158,7 @@ impl Scheme {
             Scheme::BonsaiF => run.measure(&BonsaiHash::F),
             Scheme::BonsaiT2 => run.measure(&BonsaiHash::T { nodes: 2 }),
             Scheme::BonsaiT53 => run.measure(&BonsaiHash::T { nodes: 53 }),
+            Scheme::BonsaiCore => run.measure(&BonsaiHash::Core),
             Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
         }
     }
@@ -220,6 +228,16 @@ trait Bench {
     /// does not break its time down.
     fn trace(&self, _step: Step) -> String {
         String::new()
+    }
+    /// An untimed comparison of this iteration's key and signature with known-good output, as
+    /// a log line, or `None` when the scheme has no reference for it.
+    fn check(
+        &self,
+        _iteration: u32,
+        _key: &Self::VerifyingKey,
+        _signature: &Self::Signature,
+    ) -> Option<String> {
+        None
     }
 }
 
@@ -421,6 +439,9 @@ impl Run<'_> {
             let elapsed = (self.now_ns)() - start;
             verify.push(elapsed);
             self.trace(bench, Step::Verify, iteration, elapsed);
+            if let Some(line) = bench.check(iteration, &public, &signature) {
+                (self.log)(&line);
+            }
             if !valid {
                 return Err(Error::VerifyFailed);
             }
@@ -459,10 +480,11 @@ fn us(ns: u64) -> u64 {
     ns / 1_000
 }
 
-/// Bonsai's F or T on their own, timed through the signer's code.
+/// Bonsai's F or T on their own, timed through the signer's code, or its bare SHA-512 core.
 enum BonsaiHash {
     F,
     T { nodes: usize },
+    Core,
 }
 
 impl Bench for BonsaiHash {
@@ -487,6 +509,7 @@ impl Bench for BonsaiHash {
             BonsaiHash::F => bonsai::trace::time_f(BONSAI_HASH_CALLS, now_ns).1,
             BonsaiHash::T { nodes: 53 } => bonsai::trace::time_t(BONSAI_T53_CALLS, 53, now_ns).1,
             BonsaiHash::T { nodes } => bonsai::trace::time_t(BONSAI_HASH_CALLS, *nodes, now_ns).1,
+            BonsaiHash::Core => bonsai::trace::time_sha512_core(BONSAI_HASH_CALLS, now_ns).1,
         }
     }
 
@@ -630,6 +653,40 @@ impl Bench for Bonsai {
     fn trace(&self, step: Step) -> String {
         core::mem::take(&mut self.traces.borrow_mut()[step as usize])
     }
+
+    /// Compares a regular key's first iteration with the reference signer's output for the
+    /// bench seeds and message (computed on the host from Bonsai `d5fe969`), so every run also
+    /// shows the device produced the same bytes.
+    fn check(
+        &self,
+        iteration: u32,
+        key: &Self::VerifyingKey,
+        signature: &Self::Signature,
+    ) -> Option<String> {
+        if iteration != 0 || self.mode != bonsai::KeyMode::Regular {
+            return None;
+        }
+        let pk = hex(key);
+        let sig = hex(&sha2::Sha256::digest(signature));
+        let verdict = |same: bool| if same { "ok" } else { "MISMATCH" };
+        Some(format!(
+            "PQCHECK bonsai-regular it=1 pk={} sig={} sig_sha256={sig}",
+            verdict(pk == REGULAR_FIXTURE_PK),
+            verdict(sig == REGULAR_FIXTURE_SIG_SHA256),
+        ))
+    }
+}
+
+/// The public key of iteration 0 of a regular key from the bench seeds.
+const REGULAR_FIXTURE_PK: &str =
+    "0b16315c7f9aa5c0e30e293457729db8dbe6012c7503e69212ef7735ef42d112fa20f9926e454bff";
+/// SHA-256 of iteration 0's signature of [`MESSAGE`] under that key.
+const REGULAR_FIXTURE_SIG_SHA256: &str =
+    "e1063f5d6ddf94197931f53cbaf7e92c2a96c1cc640737994d2db55829835de3";
+
+/// Lowercase hex of `bytes`.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn stats(samples: &mut [u64]) -> Stats {
@@ -690,8 +747,26 @@ mod tests {
                 scheme.name()
             );
             if matches!(scheme, Scheme::Bonsai { .. }) {
-                assert_eq!(lines.len(), 3 * iterations as usize, "{:?}", scheme.name());
-                assert!(lines.iter().all(|line| line.starts_with("PQTRACE bonsai-")));
+                let traces = lines
+                    .iter()
+                    .filter(|line| line.starts_with("PQTRACE bonsai-"));
+                assert_eq!(
+                    traces.count(),
+                    3 * iterations as usize,
+                    "{:?}",
+                    scheme.name()
+                );
+                // A regular key's first iteration is also checked against the reference output.
+                let checks: Vec<_> = lines
+                    .iter()
+                    .filter(|line| line.starts_with("PQCHECK"))
+                    .collect();
+                if scheme == (Scheme::Bonsai { custody: false }) {
+                    assert_eq!(checks.len(), 1);
+                    assert!(checks[0].contains(" pk=ok sig=ok "), "{}", checks[0]);
+                } else {
+                    assert!(checks.is_empty());
+                }
             } else {
                 assert!(lines.is_empty(), "{:?}", scheme.name());
             }

@@ -29,7 +29,7 @@
 #define PQ_BENCH_HIGH_PRIORITY_LEVEL    osPriorityRealtime
 // Bumped whenever the scheme list changes, so results kept by an older build are not shown
 // against the wrong scheme.
-#define PQ_BENCH_RECORD_MAGIC           0x50514236  // "PQB6"
+#define PQ_BENCH_RECORD_MAGIC           0x50514237  // "PQB7"
 
 static volatile PqBenchState_t g_pqBenchState = PQ_BENCH_IDLE;
 static int32_t g_pqBenchScheme;
