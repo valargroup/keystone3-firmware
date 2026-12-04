@@ -12,6 +12,6 @@ sphincs = { git = "https://github.com/valargroup/sphincs.art", rev = "e40093ceed
 # Bonsai (ZPQ-SHA2-160), the scheme the Zcash PQ transparent ZIP proposes (valargroup/bonsai
 # branch adam/keystone-sha512-asm), with its `trace` feature, which times each signer phase and
 # counts hashes, and `sha512-m4-asm`, which runs its SHA-512 on lib25519's Cortex-M4 assembly.
-zpq-sha2-160 = { git = "https://github.com/valargroup/bonsai", rev = "f11bdb61ed505a562a53ac60bdc86aac062591bb", default-features = false, features = ["sign", "trace", "sha512-m4-asm"] }
+zpq-sha2-160 = { git = "https://github.com/valargroup/bonsai", rev = "db950b52933c726dc52ad6c4ae324eba922e8c7d", default-features = false, features = ["sign", "trace", "sha512-m4-asm"] }
 # The SHA-256 and SHA-512 that 192-bit leanSphincs uses, for the hashing rows.
 sha2 = { workspace = true, features = ["compress"] }

@@ -6099,7 +6099,7 @@ dependencies = [
 [[package]]
 name = "zpq-sha2-160"
 version = "0.1.0"
-source = "git+https://github.com/valargroup/bonsai?rev=f11bdb61ed505a562a53ac60bdc86aac062591bb#f11bdb61ed505a562a53ac60bdc86aac062591bb"
+source = "git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d#db950b52933c726dc52ad6c4ae324eba922e8c7d"
 dependencies = [
  "sha2 0.10.9",
  "zeroize",
