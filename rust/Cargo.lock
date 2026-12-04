@@ -382,6 +382,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "sphincs",
+ "zpq-sha2-160",
 ]
 
 [[package]]
@@ -6092,6 +6093,15 @@ dependencies = [
  "memuse",
  "subtle",
  "zcash_spec",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-sha2-160"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/bonsai?rev=f11bdb61ed505a562a53ac60bdc86aac062591bb#f11bdb61ed505a562a53ac60bdc86aac062591bb"
+dependencies = [
+ "sha2 0.10.9",
  "zeroize",
 ]
 

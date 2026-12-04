@@ -16,17 +16,20 @@
 #include "drv_gd25qxx.h"
 #include "screen_manager.h"
 #include "flash_address.h"
+#include "log.h"
 #endif
 
-// Signatures are signed into heap memory, so the deepest scheme uses about 22 KB of stack on
-// the Mac (192-bit leanSphincs); the on-chip stack leaves room for deeper configurations. The PSRAM stack
+// Signatures are signed into heap memory, so the deepest scheme uses about 31 KB of stack on
+// the Mac (Bonsai); the on-chip stack leaves room for deeper configurations. The PSRAM stack
 // keeps the size the old on-stack signing needed, to compare against earlier runs. Each stack is
 // allocated on its first run and kept for later ones.
 #define PQ_BENCH_ON_CHIP_STACK_BYTES    (64 * 1024)
 #define PQ_BENCH_PSRAM_STACK_BYTES      (240 * 1024)
 // Below the watchdog and command tasks (Realtime7), above everything else.
 #define PQ_BENCH_HIGH_PRIORITY_LEVEL    osPriorityRealtime
-#define PQ_BENCH_RECORD_MAGIC           0x50514235  // "PQB5"
+// Bumped whenever the scheme list changes, so results kept by an older build are not shown
+// against the wrong scheme.
+#define PQ_BENCH_RECORD_MAGIC           0x50514237  // "PQB7"
 
 static volatile PqBenchState_t g_pqBenchState = PQ_BENCH_IDLE;
 static int32_t g_pqBenchScheme;
@@ -123,6 +126,17 @@ static void EnsureRecordLoaded(void)
     }
 }
 
+// Prints a line to the UART and, on the device, also writes it to the system log, which
+// Settings > About > Export System Log copies to the microSD card. Lines start with a token
+// (PQRUN, PQTRACE, PQRESULT, PQMEM) so `strings Log_*.bin | grep PQ` finds them.
+static void PqBenchLog(const char *line)
+{
+    printf("%s\r\n", line);
+#ifndef COMPILE_SIMULATOR
+    WriteLogFormat(EVENT_ID_PQ_BENCH, "%s", line);
+#endif
+}
+
 static unsigned long ToMicros(uint64_t ns)
 {
     return (unsigned long)(ns / 1000);
@@ -133,8 +147,12 @@ static void PrintResult(const PqBenchResult_t *result)
     const PqBenchReport *r = &result->report;
     const char *name = pq_bench_scheme_name(result->scheme);
 
+    char line[192];
+
     if (result->status != PQ_BENCH_OK) {
         printf("pqbench,%s,error,%d\r\n", name, (int)result->status);
+        snprintf(line, sizeof(line), "PQRESULT %s error=%d", name, (int)result->status);
+        PqBenchLog(line);
         return;
     }
     printf("pqbench,%s,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu\r\n", name,
@@ -143,6 +161,10 @@ static void PrintResult(const PqBenchResult_t *result)
            ToMicros(r->sign.median_ns), ToMicros(r->sign.min_ns), ToMicros(r->sign.max_ns),
            ToMicros(r->verify.median_ns), ToMicros(r->verify.min_ns), ToMicros(r->verify.max_ns),
            (unsigned long)r->signature_bytes, (unsigned long)r->public_key_bytes);
+    snprintf(line, sizeof(line), "PQRESULT %s n=%lu keygen_us=%lu sign_us=%lu verify_us=%lu sig=%lu pk=%lu", name,
+             (unsigned long)r->iterations, ToMicros(r->keygen.median_ns), ToMicros(r->sign.median_ns),
+             ToMicros(r->verify.median_ns), (unsigned long)r->signature_bytes, (unsigned long)r->public_key_bytes);
+    PqBenchLog(line);
 }
 
 // Called before each step, outside the timed part. Saving the step first means a reset
@@ -170,6 +192,11 @@ static void PqBenchRun(void)
     g_pqBenchRecord.iterations = g_pqBenchIterations;
     g_pqBenchRecord.options = g_pqBenchOptions;
     printf("pqbench,options,%s\r\n", PqBenchOptionsText(g_pqBenchOptions));
+    char line[160];
+    snprintf(line, sizeof(line), "PQRUN schemes=%s iterations=%lu options=\"%s\"",
+             g_pqBenchScheme == PQ_BENCH_ALL_SCHEMES ? "all" : pq_bench_scheme_name((uint32_t)g_pqBenchScheme),
+             (unsigned long)g_pqBenchIterations, PqBenchOptionsText(g_pqBenchOptions));
+    PqBenchLog(line);
     printf("pqbench,scheme,n,keygen_median_us,keygen_min_us,keygen_max_us,"
            "sign_median_us,sign_min_us,sign_max_us,verify_median_us,verify_min_us,verify_max_us,"
            "signature_bytes,public_key_bytes\r\n");
@@ -179,7 +206,8 @@ static void PqBenchRun(void)
         g_pqBenchRecord.running = 1;
         g_pqBenchRecord.scheme = scheme;
         g_pqBenchRecord.finished &= ~(1UL << scheme);
-        result.status = pq_bench_run(scheme, g_pqBenchIterations, PqBenchNowNs, PqBenchProgress, &result.report);
+        result.status = pq_bench_run(scheme, g_pqBenchIterations, PqBenchNowNs, PqBenchProgress, PqBenchLog,
+                                     &result.report);
         g_pqBenchRecord.results[scheme] = result;
         g_pqBenchRecord.finished |= 1UL << scheme;
         g_pqBenchRecord.running = 0;
@@ -187,11 +215,12 @@ static void PqBenchRun(void)
         PrintResult(&result);
     }
 #ifndef COMPILE_SIMULATOR
-    printf("pqbench,memory,stack_bytes=%lu,stack_free_bytes=%lu,heap_min_free_bytes=%lu\r\n",
-           (unsigned long)((g_pqBenchOptions & PQ_BENCH_STACK_ON_CHIP) ? PQ_BENCH_ON_CHIP_STACK_BYTES
-                           : PQ_BENCH_PSRAM_STACK_BYTES),
-           (unsigned long)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)),
-           (unsigned long)xPortGetMinimumEverFreeHeapSize());
+    snprintf(line, sizeof(line), "PQMEM stack_bytes=%lu stack_free_bytes=%lu heap_min_free_bytes=%lu psram_min_free_bytes=%lu",
+             (unsigned long)((g_pqBenchOptions & PQ_BENCH_STACK_ON_CHIP) ? PQ_BENCH_ON_CHIP_STACK_BYTES
+                             : PQ_BENCH_PSRAM_STACK_BYTES),
+             (unsigned long)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)),
+             (unsigned long)xPortGetMinimumEverFreeHeapSize(), (unsigned long)PsramGetMinimumEverFreeHeapSize());
+    PqBenchLog(line);
 #endif
     printf("pqbench,done\r\n");
 }

@@ -33,7 +33,12 @@ fn main() {
         PEAK.store(before, Ordering::Relaxed);
         let start = std::time::Instant::now();
         scheme
-            .run(1, &mut || start.elapsed().as_nanos() as u64, &mut |_, _| {})
+            .run(
+                1,
+                &mut || start.elapsed().as_nanos() as u64,
+                &mut |_, _| {},
+                &mut |_| {},
+            )
             .unwrap();
         println!(
             "{:28} {:>4} KB",

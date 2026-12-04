@@ -7,11 +7,22 @@ verification of hash-based signatures on the device:
 |---|---|---|
 | `SHA-256 block` | Not a signature: 10,000 SHA-256 compressions of one 64-byte block, shown as the time per block. Every scheme here spends nearly all its time hashing, so this is the device's hashing speed on its own | `sha2`, as 192-bit leanSphincs uses it |
 | `SHA-512 block` | 10,000 SHA-512 compressions of one 128-byte block; 192-bit leanSphincs uses SHA-512 for its multi-node hashes and encodings | `sha2` |
+| `bonsai F` | 10,000 calls to Bonsai's F (one SHA-256 compression of a 64-byte block) through the signer's own code. Against `SHA-256 block`, the difference is what the hash wrapper costs | `zpq-sha2-160` |
+| `bonsai T 2 nodes` | 10,000 calls to Bonsai's T over two nodes, a tree parent: one SHA-512 compression each | `zpq-sha2-160` |
+| `bonsai T 53 nodes` | 1,000 calls to T over 53 nodes, compressing a one-time public key: nine SHA-512 compressions each, shown per block | `zpq-sha2-160` |
+| `bonsai SHA-512 core` | 10,000 SHA-512 compressions of one 128-byte block through the core Bonsai signs and verifies with, which here is lib25519's Cortex-M4 assembly. `SHA-512 block` times the same work in `sha2` | `zpq-sha2-160` |
+| `bonsai regular` | Bonsai (ZPQ-SHA2-160), the scheme the Zcash PQ transparent ZIP proposes: 7,812-byte signatures, 40-byte public keys. A regular key builds a 512-leaf top tree, as hardware wallets and phones do | `zpq-sha2-160` from valargroup/bonsai with its `trace` and `sha512-m4-asm` features |
+| `bonsai custody` | The same scheme with a custody key, which builds all 65,536 top-tree leaves, as busy servers do. Its key setup takes minutes, so it is last | `zpq-sha2-160` |
 | `lean192 wots h20 b8`, `... cache-2`, `... cache-4` | The experimental 192-bit leanSphincs family over SHA2 (SHA-256 for chain steps, SHA-512 for multi-node hashes) with the WOTS forest as the few-time signature: one tree of height 20 (2^24 signatures, sphincs.art's lowest lifetime) pruned to a kept subtree of 2^8 leaves. The plain row keeps the whole kept subtree in memory; `cache-2` and `cache-4` drop its bottom 2 or 4 levels and regenerate them on each signature, using less memory for more signing work. Its security is not proved; see sphincs.art | `sphincs::level192` from valargroup/sphincs.art |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
 not contain the benchmark.
+
+The Bonsai rows use valargroup/bonsai branch `adam/keystone-sha512-asm` (pinned by commit). It
+speeds up the signer on microcontrollers without changing its keys or signatures, and adds two
+features the bench turns on: `trace`, which reports each phase's time and counts every hash, and
+`sha512-m4-asm`, which runs SHA-512 on lib25519's Cortex-M4 assembly (public domain, CC0-1.0).
 
 The `sphincs` dependency is valargroup/sphincs.art branch `roman/mac/claude/no-std-keystone-192-cache`:
 the experimental 192-bit family and its bounded tree cache from branch
@@ -44,6 +55,32 @@ workspace cannot link. Its signatures match the family's known-answer vectors.
 - **Simulator**: `PQ_BENCH="all 3" ./build/simulator` prints the same CSV and exits without
   opening a window. Simulator times measure the host computer, not the device.
 
+**Bonsai phase traces.** After every step, a Bonsai row logs one line saying where the time
+went, in microseconds, with counts of each kind of hash call:
+
+- `PQTRACE bonsai-regular keygen ... secrets_us leaves_us merkle_us pruned_us phases_us F T Tblk dig msg`
+- `PQTRACE bonsai-regular sign ... rand_us rand_tries fors_us w<L>_search_us w<L>_tries w<L>_chain_us t<L>_leaves_us t<L>_merkle_us t<L>_pruned_us paths_us phases_us F T Tblk dig msg`
+- `PQTRACE bonsai-regular verify ... F T Tblk dig msg`
+
+`L` is the hypertree layer, bottom first; only layers 0 and 1 rebuild a tree when signing.
+`total_us - phases_us` is time outside the traced phases. `F` counts SHA-256 compressions of
+the chain and FORS hash, `Tblk` SHA-512 compressions of the tree hashes, `dig` one-time digit
+hashes (two SHA-256 compressions each, or one for each counter the signer tries) and `msg`
+message digests (four SHA-512 compressions each, one per randomizer tried). Multiplying the
+counts by the `SHA-256 block` and `bonsai SHA-512 core` rows' times shows how much of a step is
+hashing.
+
+A regular Bonsai run also logs `PQCHECK bonsai-regular it=1 pk=ok sig=ok sig_sha256=...` once.
+It compares the first public key and signature with what Bonsai produced for the same seeds
+before these speedups (commit `d5fe969`), so `MISMATCH` in place of `ok` means the output
+changed.
+
+Each run also logs `PQRUN` (what ran and how), `PQRESULT` (each row's times and sizes) and, on
+the device, `PQMEM` (stack left over, and the lowest free on-chip heap and PSRAM seen). The lines
+go to the UART and, on the device, to the system log: run Settings → About → Export System Log
+with a microSD card in, then on a computer run `strings "/Volumes/NO NAME/Log_"*.bin | grep PQ`.
+The log keeps earlier runs, so read from the bottom.
+
 **If the device resets.** Before every step the device saves which scheme, step and iteration it
 is on, plus every scheme's latest results, to a sector of SPI flash. After a reset, open PQ Bench:
 the top line says which scheme was running, its row says "CRASHED: reset during <step>"
@@ -54,11 +91,12 @@ On the device the benchmark runs on its own task, one for each stack placement, 
 its first run and kept. Between runs those tasks sleep until a run starts, and the screen does not
 lock during a run: a locked device sleeps with PSRAM switched off, and earlier builds, whose
 tasks woke every 100 ms, reset about a minute after the last touch once a PSRAM-stack run had
-happened. The deepest scheme uses about 22 KB of stack
-on a Mac (192-bit leanSphincs), so the 64 KB on-chip stack has room for deeper configurations;
-`cargo run --release -p app_pq_bench --example stack_need` measures it again. The schemes hold at most
+happened. The deepest scheme uses about 31 KB of stack
+on a Mac (Bonsai), so the 64 KB on-chip stack has room for deeper configurations;
+`cargo run --release -p app_pq_bench --example stack_need` measures it again. The leanSphincs rows hold at most
 about 24 KB of heap at once on a Mac (`--example heap_need`), so their allocations fit on-chip
-too; they go to PSRAM unless a run turns the heap toggle on. Times come from the 1 ms OS tick plus the SysTick
+too. A regular Bonsai key holds about 35 KB, so it fits on-chip as well, but a custody key holds
+about 2.6 MB, so run custody with the heap in PSRAM, the default. Times come from the 1 ms OS tick plus the SysTick
 countdown within the current tick, which resolves well under a microsecond. The CPU cycle counter
 does not run on this chip, so earlier builds showed 0us for every step shorter than 10 s; a run now
 refuses to start if the timer is not advancing.

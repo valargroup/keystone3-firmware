@@ -21,7 +21,12 @@ fn measure(scheme: Scheme) -> usize {
     }
     let start = std::time::Instant::now();
     scheme
-        .run(1, &mut || start.elapsed().as_nanos() as u64, &mut |_, _| {})
+        .run(
+            1,
+            &mut || start.elapsed().as_nanos() as u64,
+            &mut |_, _| {},
+            &mut |_| {},
+        )
         .unwrap();
     let deepest = (bottom..top)
         .find(|&address| unsafe { core::ptr::read_volatile(address as *const u8) } != PATTERN)
