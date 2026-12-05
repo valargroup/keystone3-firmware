@@ -29,6 +29,17 @@ pub enum DerivationError {
 /// Derives the wallet's regular Bonsai key for a single index. Returns public data only.
 /// Version one uses wallet #423's provisional registered ZIP 32 path and context.
 pub fn provision(seed: &[u8], account: u32, index: u32) -> Result<Receiver, DerivationError> {
+    Ok(Receiver::from_public_key(
+        derive_regular_key(seed, account, index)?.public_key(),
+    ))
+}
+
+/// Derives the private key used by the device's reviewed Regtest signing operation.
+pub fn derive_regular_key(
+    seed: &[u8],
+    account: u32,
+    index: u32,
+) -> Result<SigningKey, DerivationError> {
     if account >= (1 << 31) || index >= (1 << 31) - 1 {
         return Err(DerivationError::Origin);
     }
@@ -51,8 +62,12 @@ pub fn provision(seed: &[u8], account: u32, index: u32) -> Result<Receiver, Deri
             .try_into()
             .expect("fixed-size ZIP 32 material")
     };
-    let key = SigningKey::from_seeds(KeyMode::Regular, part(0), part(1), part(2));
-    Ok(Receiver::from_public_key(key.public_key()))
+    Ok(SigningKey::from_seeds(
+        KeyMode::Regular,
+        part(0),
+        part(1),
+        part(2),
+    ))
 }
 
 impl Receiver {
