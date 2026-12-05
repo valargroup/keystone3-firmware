@@ -18,6 +18,7 @@ members = [
     "apps/wallets",
     "apps/xrp",
     "apps/zcash",
+    "apps/zcash_bonsai",
     "apps/avalanche",
     "apps/iota",
     "apps/babylon",

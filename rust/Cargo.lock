@@ -377,6 +377,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_pq_bench"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "sphincs",
+ "zpq-sha2-160 0.1.0 (git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d)",
+]
+
+[[package]]
 name = "app_solana"
 version = "0.1.0"
 dependencies = [
@@ -521,6 +530,7 @@ name = "app_zcash"
 version = "0.1.0"
 dependencies = [
  "app_utils",
+ "app_zcash_bonsai",
  "bitcoin",
  "bitvec",
  "blake2b_simd",
@@ -541,6 +551,19 @@ dependencies = [
  "zcash_primitives",
  "zcash_vendor",
  "zeroize",
+]
+
+[[package]]
+name = "app_zcash_bonsai"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "sha2 0.10.9",
+ "zakura-address",
+ "zakura-protocol",
+ "zeroize",
+ "zip32 0.2.1",
+ "zpq-sha2-160 0.1.0 (git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6)",
 ]
 
 [[package]]
@@ -670,7 +693,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "143f5327f23168716be068f8e1014ba2ea16a6c91e8777bc8927da7b51e1df1f"
 dependencies = [
  "bs58",
- "hmac",
+ "hmac 0.13.0-pre.4",
  "rand_core 0.6.4",
  "ripemd 0.2.0-pre.4",
  "secp256k1",
@@ -819,6 +842,11 @@ dependencies = [
  "arrayvec",
  "constant_time_eq 0.3.1",
 ]
+
+[[package]]
+name = "blake2s"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/sphincs.art?rev=e40093ceed6be95aea37cd1646a929fabba9f3f5#e40093ceed6be95aea37cd1646a929fabba9f3f5"
 
 [[package]]
 name = "blake2s_simd"
@@ -1604,7 +1632,7 @@ dependencies = [
  "digest 0.10.7",
  "groestl",
  "jh",
- "keccak",
+ "keccak 0.1.5",
  "sha3 0.10.8",
  "skein",
 ]
@@ -2488,6 +2516,15 @@ checksum = "3011d1213f159867b13cfd6ac92d2cd5f1345762c63be3554e84092d85a50bbd"
 
 [[package]]
 name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "hmac"
 version = "0.13.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4b1fb14e4df79f9406b434b60acef9f45c26c50062cccf1346c6103b8c47d58"
@@ -2734,6 +2771,11 @@ dependencies = [
  "subtle",
  "zeroize",
 ]
+
+[[package]]
+name = "keccak"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/sphincs.art?rev=e40093ceed6be95aea37cd1646a929fabba9f3f5#e40093ceed6be95aea37cd1646a929fabba9f3f5"
 
 [[package]]
 name = "keccak"
@@ -3358,7 +3400,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zeroize",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -4176,6 +4218,7 @@ dependencies = [
  "app_iota",
  "app_monero",
  "app_near",
+ "app_pq_bench",
  "app_solana",
  "app_stellar",
  "app_sui",
@@ -4367,7 +4410,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zeroize",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -4649,6 +4692,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha256"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/sphincs.art?rev=e40093ceed6be95aea37cd1646a929fabba9f3f5#e40093ceed6be95aea37cd1646a929fabba9f3f5"
+
+[[package]]
 name = "sha3"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4656,7 +4704,7 @@ checksum = "f81199417d4e5de3f04b1e871023acea7389672c4135918f05aa9cbf2f2fa809"
 dependencies = [
  "block-buffer 0.9.0",
  "digest 0.9.0",
- "keccak",
+ "keccak 0.1.5",
  "opaque-debug",
 ]
 
@@ -4667,7 +4715,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75872d278a8f37ef87fa0ddbda7802605cb18344497949862c0d4dcb291eba60"
 dependencies = [
  "digest 0.10.7",
- "keccak",
+ "keccak 0.1.5",
 ]
 
 [[package]]
@@ -4754,6 +4802,19 @@ name = "smallvec"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+
+[[package]]
+name = "sphincs"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/sphincs.art?rev=e40093ceed6be95aea37cd1646a929fabba9f3f5#e40093ceed6be95aea37cd1646a929fabba9f3f5"
+dependencies = [
+ "blake2s",
+ "hmac 0.12.1",
+ "keccak 0.1.0",
+ "sha2 0.10.9",
+ "sha256",
+ "sha3 0.10.8",
+]
 
 [[package]]
 name = "spin"
@@ -5797,6 +5858,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-address"
+version = "6.0.0-rc.1"
+source = "git+https://github.com/zakura-core/common.git?rev=b1904be7e9933d69cbb2a5744f5190d16bbb7fe7#b1904be7e9933d69cbb2a5744f5190d16bbb7fe7"
+dependencies = [
+ "bech32 0.11.0",
+ "blake2b_simd",
+ "bs58",
+ "corez",
+ "zakura-protocol",
+]
+
+[[package]]
+name = "zakura-protocol"
+version = "6.0.0-rc.1"
+source = "git+https://github.com/zakura-core/common.git?rev=b1904be7e9933d69cbb2a5744f5190d16bbb7fe7#b1904be7e9933d69cbb2a5744f5190d16bbb7fe7"
+dependencies = [
+ "corez",
+ "hex",
+ "nonempty",
+]
+
+[[package]]
 name = "zcash_address"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5845,7 +5928,7 @@ dependencies = [
  "zcash_encoding",
  "zcash_protocol",
  "zcash_transparent",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -5951,7 +6034,7 @@ dependencies = [
  "zcash_protocol",
  "zcash_script",
  "zcash_spec",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -5992,7 +6075,7 @@ dependencies = [
  "zcash_keys",
  "zcash_protocol",
  "zcash_transparent",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -6037,6 +6120,19 @@ dependencies = [
 
 [[package]]
 name = "zip32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b64bf5186a8916f7a48f2a98ef599bf9c099e2458b36b819e393db1c0e768c4b"
+dependencies = [
+ "bech32 0.11.0",
+ "blake2b_simd",
+ "memuse",
+ "subtle",
+ "zcash_spec",
+]
+
+[[package]]
+name = "zip32"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "601ab4bc5f8312fa39f5411e07eb66b538687064c6e936b34eaa78f1e99ebe4d"
@@ -6046,6 +6142,25 @@ dependencies = [
  "memuse",
  "subtle",
  "zcash_spec",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-sha2-160"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6#b8e24e25e22a3353007d755ca36e3f3e7f217eb6"
+dependencies = [
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-sha2-160"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d#db950b52933c726dc52ad6c4ae324eba922e8c7d"
+dependencies = [
+ "sha2 0.10.9",
  "zeroize",
 ]
 
