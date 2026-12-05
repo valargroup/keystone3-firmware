@@ -382,7 +382,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "sphincs",
- "zpq-sha2-160",
+ "zpq-sha2-160 0.1.0 (git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d)",
 ]
 
 [[package]]
@@ -530,6 +530,7 @@ name = "app_zcash"
 version = "0.1.0"
 dependencies = [
  "app_utils",
+ "app_zcash_bonsai",
  "bitcoin",
  "bitvec",
  "blake2b_simd",
@@ -550,6 +551,19 @@ dependencies = [
  "zcash_primitives",
  "zcash_vendor",
  "zeroize",
+]
+
+[[package]]
+name = "app_zcash_bonsai"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "sha2 0.10.9",
+ "zakura-address",
+ "zakura-protocol",
+ "zeroize",
+ "zip32 0.2.1",
+ "zpq-sha2-160 0.1.0 (git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6)",
 ]
 
 [[package]]
@@ -3386,7 +3400,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zeroize",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -4396,7 +4410,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zeroize",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -5844,6 +5858,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-address"
+version = "6.0.0-rc.1"
+source = "git+https://github.com/zakura-core/common.git?rev=b1904be7e9933d69cbb2a5744f5190d16bbb7fe7#b1904be7e9933d69cbb2a5744f5190d16bbb7fe7"
+dependencies = [
+ "bech32 0.11.0",
+ "blake2b_simd",
+ "bs58",
+ "corez",
+ "zakura-protocol",
+]
+
+[[package]]
+name = "zakura-protocol"
+version = "6.0.0-rc.1"
+source = "git+https://github.com/zakura-core/common.git?rev=b1904be7e9933d69cbb2a5744f5190d16bbb7fe7#b1904be7e9933d69cbb2a5744f5190d16bbb7fe7"
+dependencies = [
+ "corez",
+ "hex",
+ "nonempty",
+]
+
+[[package]]
 name = "zcash_address"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5892,7 +5928,7 @@ dependencies = [
  "zcash_encoding",
  "zcash_protocol",
  "zcash_transparent",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -5998,7 +6034,7 @@ dependencies = [
  "zcash_protocol",
  "zcash_script",
  "zcash_spec",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -6039,7 +6075,7 @@ dependencies = [
  "zcash_keys",
  "zcash_protocol",
  "zcash_transparent",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -6084,6 +6120,19 @@ dependencies = [
 
 [[package]]
 name = "zip32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b64bf5186a8916f7a48f2a98ef599bf9c099e2458b36b819e393db1c0e768c4b"
+dependencies = [
+ "bech32 0.11.0",
+ "blake2b_simd",
+ "memuse",
+ "subtle",
+ "zcash_spec",
+]
+
+[[package]]
+name = "zip32"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "601ab4bc5f8312fa39f5411e07eb66b538687064c6e936b34eaa78f1e99ebe4d"
@@ -6093,6 +6142,16 @@ dependencies = [
  "memuse",
  "subtle",
  "zcash_spec",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-sha2-160"
+version = "0.1.0"
+source = "git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6#b8e24e25e22a3353007d755ca36e3f3e7f217eb6"
+dependencies = [
+ "hmac 0.12.1",
+ "sha2 0.10.9",
  "zeroize",
 ]
 

@@ -1,6 +1,9 @@
 #![no_std]
 extern crate alloc;
 
+#[cfg(feature = "bonsai-regtest")]
+pub use app_zcash_bonsai as bonsai;
+
 #[cfg(feature = "cypherpunk")]
 pub mod address_verification;
 pub mod errors;

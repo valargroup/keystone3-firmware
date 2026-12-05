@@ -79,6 +79,44 @@ pub unsafe extern "C" fn calculate_zcash_seed_fingerprint(
     result
 }
 
+/// Derives a regular Regtest receiver on the device. The caller supplies a writable
+/// seed buffer and a separate 40-byte public-key destination. The UI can display the
+/// returned address for verification and export the public key to the paired wallet.
+/// The seed buffer is cleared before returning.
+#[cfg(feature = "bonsai-regtest")]
+#[no_mangle]
+pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
+    seed: PtrBytes,
+    seed_len: u32,
+    account: u32,
+    key_index: u32,
+    public_key: PtrBytes,
+    public_key_len: u32,
+) -> *mut SimpleResponse<c_char> {
+    use crate::common::errors::ErrorCodes;
+    let invalid = || {
+        SimpleResponse::error(ErrorCodes::InvalidData, "Invalid Bonsai provision request".into())
+            .simple_c_ptr()
+    };
+    if seed.is_null() {
+        return invalid();
+    }
+    let seed = slice::from_raw_parts_mut(seed, seed_len as usize);
+    let receiver = if !public_key.is_null() && public_key_len == 40 {
+        app_zcash::bonsai::provision(seed, account, key_index).ok()
+    } else {
+        None
+    };
+    seed.zeroize();
+    match receiver {
+        Some(receiver) => {
+            slice::from_raw_parts_mut(public_key, 40).copy_from_slice(&receiver.public_key);
+            SimpleResponse::success(convert_c_char(receiver.address)).simple_c_ptr()
+        }
+        None => invalid(),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn generate_zcash_default_address(
     ufvk_text: PtrString,

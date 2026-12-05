@@ -1,0 +1,16 @@
+[package]
+name = "app_zcash_bonsai"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+bonsai = { package = "zpq-sha2-160", git = "https://github.com/valargroup/bonsai.git", rev = "b8e24e25e22a3353007d755ca36e3f3e7f217eb6", default-features = false, features = ["sign"] }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "b1904be7e9933d69cbb2a5744f5190d16bbb7fe7", default-features = false }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "b1904be7e9933d69cbb2a5744f5190d16bbb7fe7", default-features = false }
+sha2.workspace = true
+zip32 = { version = "0.2", default-features = false }
+zeroize.workspace = true
+
+[dev-dependencies]
+hex.workspace = true

@@ -6,6 +6,7 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+app_zcash_bonsai = { path = "../zcash_bonsai", optional = true }
 keystore = { workspace = true }
 rust_tools = { workspace = true }
 app_utils = { workspace = true }
@@ -44,6 +45,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 ] }
 
 [features]
+bonsai-regtest = ["dep:app_zcash_bonsai"]
 default = ["cypherpunk"]
 multi_coins = ["zcash_vendor/multi_coins", "keystore/multi_coins"]
 cypherpunk = ["zcash_vendor/cypherpunk", "keystore/cypherpunk"]
