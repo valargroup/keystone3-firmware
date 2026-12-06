@@ -17,6 +17,7 @@ use protocol::{
     consensus::{BlockHeight, BranchId, NetworkConstants, NetworkType},
     local_consensus::LocalNetwork,
 };
+use serde::{Deserialize, Serialize};
 use transparent::address::TransparentAddress;
 use wallet_pczt::v3::{BonsaiSigningError, LegacySigningError, Pczt};
 use zip32::fingerprint::SeedFingerprint;
@@ -36,7 +37,7 @@ pub enum Error {
 
 /// Public child locators in transparent input order. Signing checks each key against its
 /// input's script.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct LegacyKey {
     pub internal: bool,
     pub index: u32,
@@ -53,21 +54,50 @@ pub trait LegacyKeys {
 
 /// At most one PQ output that the wallet says pays its own change. Signing checks it
 /// against the device's seed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Change {
-    pub pq_output: usize,
+    pub pq_output: u32,
     pub key_index: u32,
 }
 
-pub struct Request<'a> {
-    pub envelope: &'a [u8],
-    pub funding_transactions: &'a [&'a [u8]],
+/// A wallet's request to sign one payment. On the wire it is [`Request::MAGIC`] followed
+/// by the postcard encoding of these fields, carried in a `zcash-pczt` UR.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Request {
+    /// The PCZT version 3 to sign.
+    pub envelope: Vec<u8>,
+    /// Every transaction whose outputs the payment spends.
+    pub funding_transactions: Vec<Vec<u8>>,
     /// The ZIP 32 fingerprint of the seed the wallet built this payment for.
     pub seed_fingerprint: [u8; 32],
     pub account: u32,
-    pub legacy_keys: &'a [LegacyKey],
-    pub pq_keys: &'a [u32],
+    /// The height the wallet expects the payment to be mined at, since the device has no
+    /// view of the chain.
+    pub target_height: u32,
+    pub legacy_keys: Vec<LegacyKey>,
+    pub pq_keys: Vec<u32>,
     pub change: Option<Change>,
+}
+
+/// The device's Regtest schedule: NU6 through NU8 activate at height 103, as on the
+/// wallet's Bonsai demo chain.
+pub fn regtest() -> LocalNetwork {
+    let early = Some(1.into());
+    let later = Some(103.into());
+    LocalNetwork {
+        overwinter: early,
+        sapling: early,
+        blossom: early,
+        heartwood: early,
+        canopy: early,
+        nu5: early,
+        nu6: later,
+        nu6_1: later,
+        nu6_2: later,
+        nu6_3: later,
+        nu7: later,
+        nu8: later,
+    }
 }
 
 pub struct ReviewedOutput {
@@ -100,17 +130,32 @@ pub struct Reviewed {
     review: Review,
 }
 
-impl Request<'_> {
+impl Request {
+    /// Marks a signing request, so the device can tell it apart from a PCZT in the same
+    /// UR type. The last byte is the format version.
+    pub const MAGIC: &[u8] = b"ZBRQ\x01";
+
+    /// Reads a request written by [`Request::encode`], refusing trailing bytes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let body = bytes.strip_prefix(Self::MAGIC).ok_or(Error::Envelope)?;
+        match postcard::take_from_bytes(body) {
+            Ok((request, [])) => Ok(request),
+            _ => Err(Error::Envelope),
+        }
+    }
+
+    /// Writes the request in its wire format.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Self::MAGIC.to_vec();
+        bytes.extend(postcard::to_allocvec(self).expect("a request always encodes"));
+        bytes
+    }
+
     /// Checks the request against its funding transactions and the device's wallet, and
     /// computes what the screen shows, without the seed. `wallet` is the fingerprint of
     /// the device's seed. Ownership of the inputs and the change is checked when signing.
-    pub fn review(
-        &self,
-        wallet: &[u8; 32],
-        network: &LocalNetwork,
-        target: BlockHeight,
-        transport_capacity: usize,
-    ) -> Result<Reviewed, Error> {
+    pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
+        let target = BlockHeight::from(self.target_height);
         if self.seed_fingerprint != *wallet {
             return Err(Error::Wallet);
         }
@@ -122,7 +167,7 @@ impl Request<'_> {
         if received > transport_capacity {
             return Err(Error::Capacity);
         }
-        let pczt = Pczt::parse(self.envelope, network, target).map_err(|_| Error::Envelope)?;
+        let pczt = Pczt::parse(&self.envelope, &regtest(), target).map_err(|_| Error::Envelope)?;
         let pq = pczt.pq_transparent();
         let legacy = pczt.transparent();
         if self.legacy_keys.len() != legacy.inputs().len()
@@ -156,7 +201,7 @@ impl Request<'_> {
             .funding_transactions
             .iter()
             .map(|bytes| {
-                let mut reader = *bytes;
+                let mut reader = bytes.as_slice();
                 let tx =
                     Transaction::read(&mut reader, BranchId::Nu8).map_err(|_| Error::Funding)?;
                 if !reader.is_empty() {
@@ -198,7 +243,7 @@ impl Request<'_> {
         }
         if self
             .change
-            .is_some_and(|change| change.pq_output >= pq.outputs().len())
+            .is_some_and(|change| change.pq_output as usize >= pq.outputs().len())
         {
             return Err(Error::Change);
         }
@@ -213,7 +258,9 @@ impl Request<'_> {
                     PqReceiver::new(PqScheme::Bonsai, *coin.commitment()),
                 ),
                 amount_zat: coin.value().into_u64(),
-                change: self.change.is_some_and(|change| change.pq_output == i),
+                change: self
+                    .change
+                    .is_some_and(|change| change.pq_output as usize == i),
             });
         }
         let review = Review {
@@ -227,8 +274,8 @@ impl Request<'_> {
             funding,
             seed_fingerprint: self.seed_fingerprint,
             account: self.account,
-            legacy_keys: self.legacy_keys.to_vec(),
-            pq_keys: self.pq_keys.to_vec(),
+            legacy_keys: self.legacy_keys,
+            pq_keys: self.pq_keys,
             change: self.change,
             transport_capacity,
             review,
@@ -253,7 +300,7 @@ impl Reviewed {
             let own = app_zcash_bonsai::provision(seed, self.account, change.key_index)
                 .map_err(|_| Error::Key)?;
             if own.commitment
-                != *self.pczt.pq_transparent().outputs()[change.pq_output]
+                != *self.pczt.pq_transparent().outputs()[change.pq_output as usize]
                     .txout()
                     .commitment()
             {
