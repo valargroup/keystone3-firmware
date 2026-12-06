@@ -12,6 +12,8 @@ transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.3", defa
 address = { package = "zakura-address", version = "=7.0.0-alpha.3", default-features = false }
 protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.3", default-features = false, features = ["local-consensus"] }
 zip32 = { version = "0.3", default-features = false }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 orchard = { package = "zakura-orchard", version = "=7.0.0-alpha.3", default-features = false }

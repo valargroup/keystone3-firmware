@@ -124,3 +124,22 @@ getrandom = "0.2"
 minicbor = { version = "0.19", features = ["alloc"] }
 zeroize = { version = "1.8.2", default-features = false }
 # third party dependencies end
+
+# The Bonsai Regtest signer's Common crates come from the revision its PCZT crate uses.
+[patch.crates-io]
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-orchard-legacy = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }

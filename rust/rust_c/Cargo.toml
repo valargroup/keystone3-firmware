@@ -6,6 +6,7 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+keystone-bonsai-regtest-signer = { path = "../../bonsai-regtest-signer", optional = true }
 #external
 cty = { workspace = true }
 cstr_core = { workspace = true }
@@ -88,7 +89,7 @@ sui = ["dep:app_sui"]
 ton = ["dep:app_ton"]
 tron = ["dep:app_tron"]
 xrp = ["dep:app_xrp"]
-bonsai-regtest = ["zcash", "app_zcash/bonsai-regtest"]
+bonsai-regtest = ["dep:keystone-bonsai-regtest-signer", "zcash", "app_zcash/bonsai-regtest"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk"]

@@ -1,7 +1,7 @@
 //! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
 //! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
 use core::convert::Infallible;
-use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request};
+use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request, regtest};
 use orchard::{
     Anchor,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -42,32 +42,18 @@ fn wallet() -> [u8; 32] {
 }
 
 fn network() -> LocalNetwork {
-    let early = Some(1.into());
-    let later = Some(103.into());
-    LocalNetwork {
-        overwinter: early,
-        sapling: early,
-        blossom: early,
-        heartwood: early,
-        canopy: early,
-        nu5: early,
-        nu6: later,
-        nu6_1: later,
-        nu6_2: later,
-        nu6_3: later,
-        nu7: later,
-        nu8: later,
-    }
+    regtest()
 }
 
-fn payment() -> Request<'static> {
+fn payment() -> Request {
     Request {
-        envelope: REQUEST,
-        funding_transactions: &[FUNDING],
+        envelope: REQUEST.to_vec(),
+        funding_transactions: vec![FUNDING.to_vec()],
         seed_fingerprint: wallet(),
         account: 0,
-        legacy_keys: &[],
-        pq_keys: &[1],
+        target_height: TARGET.into(),
+        legacy_keys: vec![],
+        pq_keys: vec![1],
         change: Some(Change {
             pq_output: 0,
             key_index: 2,
@@ -105,9 +91,10 @@ impl LegacyKeys for HostKeys {
     }
 }
 
+/// Sends the request over its wire format, as the wallet does, then reviews and signs it.
 fn sign(request: &Request, capacity: usize) -> Result<Vec<u8>, Error> {
-    request
-        .review(&wallet(), &network(), TARGET, capacity)?
+    Request::decode(&request.encode())?
+        .review(&wallet(), capacity)?
         .sign(&seed(), &mut HostKeys)
 }
 
@@ -154,9 +141,7 @@ fn spend_fixture_coin(builder: &mut Builder<LocalNetwork, ()>) -> Zatoshis {
 
 #[test]
 fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
-    let reviewed = payment()
-        .review(&wallet(), &network(), TARGET, 16384)
-        .unwrap();
+    let reviewed = payment().review(&wallet(), 16384).unwrap();
     let review = reviewed.review();
     assert_eq!(review.account, 0);
     assert_eq!(review.fee_zat, 53_000);
@@ -237,9 +222,9 @@ fn signs_a_legacy_input_with_the_firmware_keys() {
     let mut legacy_bytes = vec![];
     legacy_funding.write(&mut legacy_bytes).unwrap();
     let request = Request {
-        envelope: &envelope,
-        funding_transactions: &[FUNDING, &legacy_bytes],
-        legacy_keys: &[LegacyKey {
+        envelope: envelope.clone(),
+        funding_transactions: vec![FUNDING.to_vec(), legacy_bytes],
+        legacy_keys: vec![LegacyKey {
             internal: true,
             index: 4,
         }],
@@ -253,7 +238,7 @@ fn signs_a_legacy_input_with_the_firmware_keys() {
     extract(&envelope, &signed, &funding);
 
     let wrong_key = Request {
-        legacy_keys: &[LegacyKey {
+        legacy_keys: vec![LegacyKey {
             internal: false,
             index: 4,
         }],
@@ -267,29 +252,33 @@ fn refuses_invalid_requests_and_another_seed() {
     let other_seed = [7; 32];
     let other_wallet = SeedFingerprint::from_seed(&other_seed).unwrap().to_bytes();
     assert!(matches!(
-        payment().review(&other_wallet, &network(), TARGET, 16384),
+        payment().review(&other_wallet, 16384),
         Err(Error::Wallet)
     ));
     let reviewed = Request {
         seed_fingerprint: other_wallet,
         ..payment()
     }
-    .review(&other_wallet, &network(), TARGET, 16384)
+    .review(&other_wallet, 16384)
     .unwrap();
     assert_eq!(reviewed.sign(&seed(), &mut HostKeys), Err(Error::Wallet));
     assert_eq!(sign(&payment(), 4096), Err(Error::Capacity));
-    assert!(matches!(
-        payment().review(&wallet(), &network(), BlockHeight::from_u32(102), 16384),
-        Err(Error::Envelope)
-    ));
+    let early = Request {
+        target_height: 102,
+        ..payment()
+    };
+    assert_eq!(sign(&early, 16384), Err(Error::Envelope));
+    let mut trailing = payment().encode();
+    trailing.push(0);
+    assert!(matches!(Request::decode(&trailing), Err(Error::Envelope)));
     let mut changed = payment();
     changed.change.as_mut().unwrap().key_index = 3;
     assert_eq!(sign(&changed, 16384), Err(Error::Change));
     changed = payment();
-    changed.funding_transactions = &[];
+    changed.funding_transactions = vec![];
     assert_eq!(sign(&changed, 16384), Err(Error::Funding));
     changed = payment();
-    changed.pq_keys = &[3];
+    changed.pq_keys = vec![3];
     assert_eq!(sign(&changed, 16384), Err(Error::Key));
 }
 
@@ -307,7 +296,7 @@ fn retries_reserve_no_reply_space_for_signed_inputs() {
         .serialize();
     for retry in [signed, finalized] {
         let request = Request {
-            envelope: &retry,
+            envelope: retry.clone(),
             ..payment()
         };
         let reply = sign(&request, retry.len() + FUNDING.len());
@@ -338,12 +327,9 @@ fn refuses_a_payment_into_ironwood() {
         .pczt_parts;
     let envelope = Pczt::from_parts(parts, TARGET).unwrap().serialize();
     let payment = Request {
-        envelope: &envelope,
+        envelope,
         change: None,
         ..payment()
     };
-    assert!(matches!(
-        payment.review(&wallet(), &network(), TARGET, 1 << 20),
-        Err(Error::Output)
-    ));
+    assert_eq!(sign(&payment, 1 << 20), Err(Error::Output));
 }
