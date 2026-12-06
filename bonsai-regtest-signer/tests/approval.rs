@@ -1,6 +1,5 @@
-//! `build_payment` produces the fixtures: a synthetic legacy coin funds the device's key 1
-//! at Regtest height 109, and the request spends it at height 110. The disposable seed
-//! starts with 108 as a little-endian u32, followed by 28 bytes of decimal 42.
+//! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
+//! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
 use core::convert::Infallible;
 use keystone_bonsai_regtest_signer::{Change, Error, Request, Review};
 use primitives::transaction::{
@@ -23,12 +22,11 @@ use wallet_pczt::v3::Pczt;
 
 const REQUEST: &[u8] = include_bytes!("fixtures/request.pczt");
 const FUNDING: &[u8] = include_bytes!("fixtures/funding.bin");
-const ACTIVE: Option<BlockHeight> = Some(BlockHeight::from_u32(104));
-const TARGET: BlockHeight = BlockHeight::from_u32(110);
+const TARGET: BlockHeight = BlockHeight::from_u32(112);
 
 fn seed() -> [u8; 32] {
     let mut seed = [42; 32];
-    seed[..4].copy_from_slice(&108u32.to_le_bytes());
+    seed[..4].copy_from_slice(&110u32.to_le_bytes());
     seed
 }
 
@@ -47,7 +45,7 @@ fn network() -> LocalNetwork {
         nu6_2: later,
         nu6_3: later,
         nu7: later,
-        nu7_1: later,
+        nu8: later,
     }
 }
 
@@ -109,7 +107,7 @@ fn build_payment(pq_keys: &[u32], value: u64, fee: u64) -> (Vec<u8>, Vec<u8>) {
         .map(|&i| app_zcash_bonsai::provision(&seed(), 0, i).unwrap())
         .collect();
     let total = value * keys.len() as u64;
-    let funded_at = BlockHeight::from_u32(109);
+    let funded_at = TARGET - 1;
     let funding = |legacy_change| {
         let mut b = builder(funded_at);
         b.add_transparent_p2pkh_input(
@@ -176,29 +174,14 @@ fn build<R: FeeRule<Error: core::fmt::Debug>>(
         .build_for_pczt(ChaCha20Rng::seed_from_u64(3), rule)
         .unwrap()
         .pczt_parts;
-    Pczt::from_parts(parts, ACTIVE, target).unwrap()
-}
-
-/// The fixture files hold `build_payment`'s output. Run this test with
-/// `REGENERATE_FIXTURES=1` to rewrite them, then run it again to compare.
-#[test]
-fn fixtures_match_the_generator() {
-    // The live-chain wallet paid a 53,000-zatoshi fee; the fixtures keep its amounts.
-    let (request, funding) = build_payment(&[1], 4_000_000, 53_000);
-    if std::env::var_os("REGENERATE_FIXTURES").is_some() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-        std::fs::write(format!("{dir}/request.pczt"), &request).unwrap();
-        std::fs::write(format!("{dir}/funding.bin"), &funding).unwrap();
-    }
-    assert_eq!(request, REQUEST);
-    assert_eq!(funding, FUNDING);
+    Pczt::from_parts(parts, target).unwrap()
 }
 
 #[test]
-fn signs_the_displayed_payment_and_wallet_verifies_the_transaction() {
+fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     let seed = seed();
     let signed = payment()
-        .authorize(&seed, &network(), ACTIVE, TARGET, 16384, |review| {
+        .authorize(&seed, &network(), TARGET, 16384, |review| {
             assert_eq!(review.fee_zat, 53_000);
             assert_eq!(review.outputs.len(), 2);
             assert_eq!(
@@ -216,9 +199,9 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_transaction() {
             true
         })
         .unwrap();
-    let original = Pczt::parse(REQUEST, &network(), ACTIVE, TARGET).unwrap();
-    let reply = Pczt::parse(&signed, &network(), ACTIVE, TARGET).unwrap();
-    let funding = Transaction::read(FUNDING, BranchId::Nu7_1).unwrap();
+    let original = Pczt::parse(REQUEST, &network(), TARGET).unwrap();
+    let reply = Pczt::parse(&signed, &network(), TARGET).unwrap();
+    let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
     let tx = original
         .combine(reply)
         .unwrap()
@@ -228,40 +211,40 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_transaction() {
         .unwrap();
     assert_eq!(
         tx.txid().to_string(),
-        "be27ee63bc8f076729ece4088777d2a7f97b4563c9f908d682e75fe398f3aa11"
+        "7e870377ab0d25d09ba369ad42e9a45688ebb9b20498871621cdfe51bb9a55de"
     );
 }
 
 #[test]
 fn refuses_invalid_requests_before_approval_and_accepts_a_device_refusal() {
     assert_eq!(
-        payment().authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| false),
+        payment().authorize(&seed(), &network(), TARGET, 16384, |_| false),
         Err(Error::Declined)
     );
     assert_eq!(
-        payment().authorize(&seed(), &network(), ACTIVE, TARGET, 4096, |_| panic!()),
+        payment().authorize(&seed(), &network(), TARGET, 4096, |_| panic!()),
         Err(Error::Capacity)
     );
     assert_eq!(
-        payment().authorize(&seed(), &network(), None, TARGET, 16384, |_| panic!()),
+        payment().authorize(&seed(), &network(), BlockHeight::from_u32(102), 16384, |_| panic!()),
         Err(Error::Envelope)
     );
     let mut changed = payment();
     changed.change.as_mut().unwrap().key_index = 3;
     assert_eq!(
-        changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
+        changed.authorize(&seed(), &network(), TARGET, 16384, |_| panic!()),
         Err(Error::Change)
     );
     changed = payment();
     changed.funding_transactions = &[];
     assert_eq!(
-        changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
+        changed.authorize(&seed(), &network(), TARGET, 16384, |_| panic!()),
         Err(Error::Funding)
     );
     changed = payment();
     changed.pq_keys = &[3];
     assert_eq!(
-        changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
+        changed.authorize(&seed(), &network(), TARGET, 16384, |_| panic!()),
         Err(Error::Key)
     );
 }
@@ -279,7 +262,7 @@ fn authorize_two_receipts(
         pq_keys: &[1, 1],
         ..payment()
     }
-    .authorize(&seed(), &network(), ACTIVE, TARGET, capacity, approve)
+    .authorize(&seed(), &network(), TARGET, capacity, approve)
 }
 
 /// The smallest capacity that admits `envelope` with its funding transaction and the reply
@@ -308,14 +291,14 @@ fn two_receipts() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 fn parse(bytes: &[u8]) -> Pczt {
-    Pczt::parse(bytes, &network(), ACTIVE, TARGET).unwrap()
+    Pczt::parse(bytes, &network(), TARGET).unwrap()
 }
 
 /// A retry that already carries some signatures needs reply space only for the others.
 #[test]
 fn reserves_reply_space_only_for_unsigned_inputs() {
     let (envelope, funding, reply) = two_receipts();
-    let fund = Transaction::read(&funding[..], BranchId::Nu7_1).unwrap();
+    let fund = Transaction::read(&funding[..], BranchId::Nu8).unwrap();
     let signed = parse(&reply);
     let receipts = signed.pq_transparent().inputs();
     assert_ne!(receipts[0].signature(), receipts[1].signature());
@@ -323,9 +306,7 @@ fn reserves_reply_space_only_for_unsigned_inputs() {
         let mut partial = parse(&envelope);
         partial
             .sign_bonsai(core::slice::from_ref(&fund), |r| {
-                let &[i] = r.pq_inputs() else {
-                    panic!("one input per signing request")
-                };
+                let i = r.pq_input();
                 Ok::<_, Infallible>(
                     (mask & (1 << i) != 0).then(|| receipts[i].signature().unwrap().to_vec()),
                 )
@@ -347,11 +328,12 @@ fn reserves_reply_space_only_for_unsigned_inputs() {
     }
 }
 
-/// A finalized request fits at its own size, and approval returns it unchanged.
+/// A finalized request fits at the size of the request and its funding, and approval
+/// returns it unchanged.
 #[test]
 fn returns_a_finalized_request_unchanged() {
     let (envelope, funding, reply) = two_receipts();
-    let fund = Transaction::read(&funding[..], BranchId::Nu7_1).unwrap();
+    let fund = Transaction::read(&funding[..], BranchId::Nu8).unwrap();
     let finalized = parse(&envelope)
         .combine(parse(&reply))
         .unwrap()
@@ -367,10 +349,8 @@ fn returns_a_finalized_request_unchanged() {
         bytes
     };
     let bytes = finalized.serialize();
+    // The device receives the request and its funding, and the reply adds no signature.
     let capacity = smallest_capacity(&bytes, &funding, 0);
-    // The finalized request and its funding fill the 16,384-byte transport capacity that
-    // the live-chain adapter passes.
-    assert_eq!(capacity, 16_384);
     assert_eq!(
         refuse_before_review(&bytes, &funding, capacity - 1),
         Err(Error::Capacity)

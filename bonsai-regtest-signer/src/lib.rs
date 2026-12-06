@@ -4,7 +4,7 @@ extern crate alloc;
 
 use address::{
     ToAddress, ZcashAddress,
-    unified::{PqScheme, pq_lookup},
+    unified::{PqReceiver, PqScheme, pq_lookup},
 };
 use alloc::{
     string::{String, ToString},
@@ -76,7 +76,6 @@ impl Request<'_> {
         &self,
         seed: &[u8],
         network: &LocalNetwork,
-        activation: Option<BlockHeight>,
         target: BlockHeight,
         transport_capacity: usize,
         approve: impl FnOnce(&Review) -> bool,
@@ -90,7 +89,7 @@ impl Request<'_> {
             return Err(Error::Capacity);
         }
         let mut pczt =
-            Pczt::parse(self.envelope, network, activation, target).map_err(|_| Error::Envelope)?;
+            Pczt::parse(self.envelope, network, target).map_err(|_| Error::Envelope)?;
         let pq = pczt.pq_transparent();
         let legacy = pczt.transparent();
         if self.legacy_keys.len() != legacy.inputs().len()
@@ -128,7 +127,7 @@ impl Request<'_> {
             .map(|bytes| {
                 let mut reader = *bytes;
                 let tx =
-                    Transaction::read(&mut reader, BranchId::Nu7_1).map_err(|_| Error::Funding)?;
+                    Transaction::read(&mut reader, BranchId::Nu8).map_err(|_| Error::Funding)?;
                 if !reader.is_empty() {
                     return Err(Error::Funding);
                 }
@@ -205,7 +204,7 @@ impl Request<'_> {
                 }
             }
             outputs.push(ReviewedOutput {
-                address: pq_lookup::encode(regtest, PqScheme::Bonsai, *coin.commitment()),
+                address: pq_lookup::encode(regtest, PqReceiver::new(PqScheme::Bonsai, *coin.commitment())),
                 amount_zat: coin.value().into_u64(),
                 change: change.is_some(),
             });
@@ -223,10 +222,7 @@ impl Request<'_> {
                 .map_err(|_| Error::Signing)?;
         }
         pczt.sign_bonsai(&funding, |request| {
-            let &[i] = request.pq_inputs() else {
-                return Err(Error::Key);
-            };
-            let index = *self.pq_keys.get(i).ok_or(Error::Key)?;
+            let index = *self.pq_keys.get(request.pq_input()).ok_or(Error::Key)?;
             let key = derive_regular_key(seed, self.account, index).map_err(|_| Error::Key)?;
             if request.public_key() != key.public_key() {
                 return Err(Error::Key);

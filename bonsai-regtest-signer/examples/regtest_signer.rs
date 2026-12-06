@@ -43,13 +43,12 @@ fn main() {
         nu6_2: later,
         nu6_3: later,
         nu7: later,
-        nu7_1: later,
+        nu8: later,
     };
     let response = payment
         .authorize(
             &seed,
             &net,
-            Some(104.into()),
             BlockHeight::from_u32(start + 2),
             16384,
             |review| {
