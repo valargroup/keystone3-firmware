@@ -113,7 +113,8 @@ pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
     seed.zeroize();
     match receiver {
         Some(receiver) => {
-            slice::from_raw_parts_mut(public_key, 40).copy_from_slice(&receiver.public_key);
+            // The destination may be uninitialized, so it is written without forming a slice.
+            core::ptr::copy_nonoverlapping(receiver.public_key.as_ptr(), public_key, 40);
             SimpleResponse::success(convert_c_char(receiver.address)).simple_c_ptr()
         }
         None => invalid(),
