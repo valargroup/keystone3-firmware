@@ -122,3 +122,33 @@ fn refuses_invalid_requests_before_approval_and_accepts_a_device_refusal() {
         Err(Error::Key)
     );
 }
+
+/// A retry that already carries the signature, or its final script, fits in the capacity
+/// that holds the request and its funding, and comes back unchanged.
+#[test]
+fn retries_reserve_no_reply_space_for_signed_inputs() {
+    let signed = payment()
+        .authorize(&seed(), &network(), TARGET, 16384, |_| true)
+        .unwrap();
+    let finalized = Pczt::parse(REQUEST, &network(), TARGET)
+        .unwrap()
+        .combine(Pczt::parse(&signed, &network(), TARGET).unwrap())
+        .unwrap()
+        .finalize()
+        .unwrap()
+        .serialize();
+    for retry in [signed, finalized] {
+        let request = Request {
+            envelope: &retry,
+            ..payment()
+        };
+        let reply = request.authorize(
+            &seed(),
+            &network(),
+            TARGET,
+            retry.len() + FUNDING.len(),
+            |_| true,
+        );
+        assert_eq!(reply.map(|reply| reply == retry), Ok(true));
+    }
+}
