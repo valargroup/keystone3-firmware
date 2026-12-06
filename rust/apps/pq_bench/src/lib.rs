@@ -655,7 +655,7 @@ impl Bench for Bonsai {
     }
 
     /// Compares a regular key's first iteration with the reference signer's output for the
-    /// bench seeds and message (computed on the host from Bonsai `d5fe969`), so every run also
+    /// bench seeds and message (computed on the host from Bonsai 0.2.0), so every run also
     /// shows the device produced the same bytes.
     fn check(
         &self,
@@ -679,10 +679,10 @@ impl Bench for Bonsai {
 
 /// The public key of iteration 0 of a regular key from the bench seeds.
 const REGULAR_FIXTURE_PK: &str =
-    "0b16315c7f9aa5c0e30e293457729db8dbe6012c7503e69212ef7735ef42d112fa20f9926e454bff";
+    "0b16315c7f9aa5c0e30e293457729db8dbe6012cb5babfecca308033b9c7a5fe895d876862e7f2c7";
 /// SHA-256 of iteration 0's signature of [`MESSAGE`] under that key.
 const REGULAR_FIXTURE_SIG_SHA256: &str =
-    "e1063f5d6ddf94197931f53cbaf7e92c2a96c1cc640737994d2db55829835de3";
+    "45718c0689973d438273b985ea6301488756d17001d3b157967e59f4d2043cae";
 
 /// Lowercase hex of `bytes`.
 fn hex(bytes: &[u8]) -> String {
