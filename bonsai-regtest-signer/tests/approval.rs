@@ -1,11 +1,24 @@
 //! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
 //! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
+use core::convert::Infallible;
 use keystone_bonsai_regtest_signer::{Change, Error, Request};
-use primitives::transaction::Transaction;
+use orchard::{
+    Anchor,
+    keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+};
+use primitives::transaction::{
+    Transaction,
+    builder::{BuildConfig, Builder, BundlePadding},
+    fees::zip317,
+};
 use protocol::{
     consensus::{BlockHeight, BranchId},
     local_consensus::LocalNetwork,
+    memo::MemoBytes,
+    value::Zatoshis,
 };
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
+use transparent::bundle::OutPoint;
 use wallet_pczt::v3::Pczt;
 
 const REQUEST: &[u8] = include_bytes!("fixtures/request.pczt");
@@ -157,4 +170,56 @@ fn retries_reserve_no_reply_space_for_signed_inputs() {
         );
         assert_eq!(reply.map(|reply| reply == retry), Ok(true));
     }
+}
+
+/// The review lists only transparent outputs, so a payment of the device's coin into
+/// Ironwood is refused before review.
+#[test]
+fn refuses_a_payment_into_ironwood() {
+    let request = Pczt::parse(REQUEST, &network(), TARGET).unwrap();
+    let coin = &request.pq_transparent().inputs()[0];
+    let recipient = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap())
+        .address(Diversifier::from_bytes([0; 11]), Scope::External);
+    let build = |value| {
+        let mut builder = Builder::<_, ()>::new(
+            network(),
+            TARGET,
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: Some(Anchor::empty_tree()),
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        builder
+            .add_transparent_pq_input_external::<Infallible>(
+                &app_zcash_bonsai::provision(&seed(), 0, 1)
+                    .unwrap()
+                    .public_key,
+                OutPoint::new(*coin.prevout_txid().as_ref(), coin.prevout_index()),
+                *coin.coin(),
+            )
+            .unwrap();
+        builder
+            .add_ironwood_output::<Infallible>(None, recipient, value, MemoBytes::empty())
+            .unwrap();
+        builder
+    };
+    let rule = zip317::FeeRule::standard();
+    let fee = build(Zatoshis::const_from_u64(1)).get_fee(&rule).unwrap();
+    let parts = build((coin.coin().value() - fee).unwrap())
+        .build_for_pczt(UnwrapErr(SysRng), &rule)
+        .unwrap()
+        .pczt_parts;
+    let envelope = Pczt::from_parts(parts, TARGET).unwrap().serialize();
+    let payment = Request {
+        envelope: &envelope,
+        change: None,
+        ..payment()
+    };
+    assert_eq!(
+        payment.authorize(&seed(), &network(), TARGET, 1 << 20, |_| panic!()),
+        Err(Error::Output)
+    );
 }

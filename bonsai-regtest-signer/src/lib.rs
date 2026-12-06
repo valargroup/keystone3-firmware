@@ -161,6 +161,16 @@ impl Request<'_> {
                 return Err(Error::Key);
             }
         }
+        // The review lists only transparent outputs, so a payment that moves Ironwood value
+        // is refused.
+        if pczt.spends_ironwood_notes().map_err(|_| Error::Envelope)?
+            || !pczt
+                .ironwood_outputs()
+                .map_err(|_| Error::Envelope)?
+                .is_empty()
+        {
+            return Err(Error::Output);
+        }
         let regtest = NetworkType::Regtest;
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
