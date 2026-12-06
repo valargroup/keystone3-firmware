@@ -97,11 +97,16 @@ impl Request<'_> {
         {
             return Err(Error::Key);
         }
-        // One bare Bonsai signature is 7,812 bytes plus its postcard length. A legacy entry
-        // contains a compressed public key, a DER signature and its length prefixes.
-        let reply_bound = self
-            .pq_keys
-            .len()
+        // Common's PQ signer skips an input that already has a bare signature or a final
+        // script, so only the others need reply space. A bare Bonsai signature is 7,812
+        // bytes plus its postcard length. Legacy inputs are signed again, and each entry
+        // holds a compressed public key, a DER signature and their length prefixes.
+        let unsigned_pq_inputs = pq
+            .inputs()
+            .iter()
+            .filter(|input| input.signature().is_none() && input.script_sig().is_none())
+            .count();
+        let reply_bound = unsigned_pq_inputs
             .checked_mul(7816)
             .and_then(|n| {
                 self.legacy_keys
