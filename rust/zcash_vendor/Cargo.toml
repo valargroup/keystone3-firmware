@@ -78,6 +78,7 @@ incrementalmerkletree-testing = { version = "0.4" }
 default = ["cypherpunk"]
 multi_coins = ["transparent"]
 cypherpunk = ["transparent", "orchard"]
+local-consensus = ["zcash_protocol/local-consensus"]
 transparent = ["pczt/transparent", "zcash_keys/transparent-inputs"]
 orchard = [
     "pczt/orchard",

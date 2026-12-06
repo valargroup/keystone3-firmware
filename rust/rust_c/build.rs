@@ -73,6 +73,8 @@ fn main() {
         v.push_str("#define FEATURE_MONERO\n");
         #[cfg(feature = "pq-bench")]
         v.push_str("#define FEATURE_PQ_BENCH\n");
+        #[cfg(feature = "bonsai-regtest")]
+        v.push_str("#define FEATURE_BONSAI_REGTEST\n");
         v
     });
     assert!(!features.is_empty(), "No build variant enabled");

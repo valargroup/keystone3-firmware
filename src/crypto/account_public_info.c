@@ -563,7 +563,12 @@ static const ChainItem_t g_chainTable[] = {
     //and
     //a redpallas key with path M/32'/133'/x'
     //but we use 32 to identify it for now
+#ifdef FEATURE_BONSAI_REGTEST
+    // A Bonsai Regtest build exports its account at the Regtest coin type.
+    {ZCASH_UFVK_ENCRYPTED_0,          ZCASH_UFVK_ENCRYPTED, "zcash_ufvk_0",      "M/32'/1'/0'"      },
+#else
     {ZCASH_UFVK_ENCRYPTED_0,          ZCASH_UFVK_ENCRYPTED, "zcash_ufvk_0",      "M/32'/133'/0'"    },
+#endif
     {XPUB_TYPE_MONERO_0,              EDWARDS_25519,  "monero_0",                "M/44'/128'/0'"    },
     {XPUB_TYPE_MONERO_PVK_0,          MONERO_PVK,     "monero_pvk_0",            ""                 },
 #endif
