@@ -95,6 +95,11 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->bonsai_keys != NULL) {
+        CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
+        return;
+    }
+
     if (data->has_sapling) {
         last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }

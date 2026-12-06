@@ -24,6 +24,8 @@ pub struct DisplayPczt {
     pub total_transfer_value: PtrString,
     pub fee_value: PtrString,
     pub has_sapling: bool,
+    /// Set, in place of a payment, for a Bonsai Regtest key request.
+    pub bonsai_keys: PtrString,
 }
 
 impl From<&ParsedPczt> for DisplayPczt {
@@ -44,6 +46,7 @@ impl From<&ParsedPczt> for DisplayPczt {
             total_transfer_value: convert_c_char(pczt.get_total_transfer_value()),
             fee_value: convert_c_char(pczt.get_fee_value()),
             has_sapling: pczt.get_has_sapling(),
+            bonsai_keys: null_mut(),
         }
     }
 }
@@ -52,6 +55,7 @@ impl Free for DisplayPczt {
     unsafe fn free(&self) {
         free_str_ptr!(self.total_transfer_value);
         free_str_ptr!(self.fee_value);
+        free_str_ptr!(self.bonsai_keys);
         free_display_ptr(self.transparent);
         free_display_ptr(self.orchard);
         free_display_ptr(self.ironwood);

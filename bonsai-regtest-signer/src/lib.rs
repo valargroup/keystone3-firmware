@@ -137,18 +137,12 @@ impl Request {
 
     /// Reads a request written by [`Request::encode`], refusing trailing bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let body = bytes.strip_prefix(Self::MAGIC).ok_or(Error::Envelope)?;
-        match postcard::take_from_bytes(body) {
-            Ok((request, [])) => Ok(request),
-            _ => Err(Error::Envelope),
-        }
+        decode(bytes, Self::MAGIC)
     }
 
     /// Writes the request in its wire format.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Self::MAGIC.to_vec();
-        bytes.extend(postcard::to_allocvec(self).expect("a request always encodes"));
-        bytes
+        encode(self, Self::MAGIC)
     }
 
     /// Checks the request against its funding transactions and the device's wallet, and
@@ -360,4 +354,113 @@ impl Reviewed {
         }
         Ok(reply)
     }
+}
+
+/// A wallet's request for the public keys of a run of the device's Bonsai receivers. On
+/// the wire it is [`KeyRequest::MAGIC`] followed by the postcard encoding of these
+/// fields, carried in a `zcash-pczt` UR.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KeyRequest {
+    /// The ZIP 32 fingerprint of the seed the wallet expects.
+    pub seed_fingerprint: [u8; 32],
+    pub account: u32,
+    /// The first receiver index.
+    pub start: u32,
+    pub count: u32,
+}
+
+/// The device's reply to a [`KeyRequest`]: the request's seed, account and start, with
+/// the 40-byte public key of each receiver in order. On the wire it is
+/// [`KeyReply::MAGIC`] followed by the postcard encoding, carried in a `zcash-pczt` UR.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KeyReply {
+    pub seed_fingerprint: [u8; 32],
+    pub account: u32,
+    pub start: u32,
+    pub public_keys: Vec<Vec<u8>>,
+}
+
+impl KeyRequest {
+    /// Marks a key request. The last byte is the format version.
+    pub const MAGIC: &[u8] = b"ZBKQ\x01";
+    /// A request covers at most one recoverable key window of the wallet.
+    pub const MAX_KEYS: u32 = 10;
+
+    /// Reads a request written by [`KeyRequest::encode`], refusing trailing bytes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        decode(bytes, Self::MAGIC)
+    }
+
+    /// Writes the request in its wire format.
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self, Self::MAGIC)
+    }
+
+    /// Checks the request against the fingerprint of the device's seed, without the seed.
+    pub fn check(&self, wallet: &[u8; 32]) -> Result<(), Error> {
+        if self.seed_fingerprint != *wallet {
+            return Err(Error::Wallet);
+        }
+        if self.count == 0
+            || self.count > Self::MAX_KEYS
+            || self.start.checked_add(self.count).is_none()
+        {
+            return Err(Error::Key);
+        }
+        Ok(())
+    }
+
+    /// Derives the requested public keys once the seed is unlocked, and returns the
+    /// encoded reply.
+    pub fn derive(&self, seed: &[u8]) -> Result<Vec<u8>, Error> {
+        let wallet = SeedFingerprint::from_seed(seed)
+            .ok_or(Error::Wallet)?
+            .to_bytes();
+        self.check(&wallet)?;
+        let public_keys = (self.start..self.start + self.count)
+            .map(|index| {
+                app_zcash_bonsai::provision(seed, self.account, index)
+                    .map(|receiver| receiver.public_key.to_vec())
+                    .map_err(|_| Error::Key)
+            })
+            .collect::<Result<_, _>>()?;
+        let reply = KeyReply {
+            seed_fingerprint: wallet,
+            account: self.account,
+            start: self.start,
+            public_keys,
+        };
+        Ok(reply.encode())
+    }
+}
+
+impl KeyReply {
+    /// Marks a key reply. The last byte is the format version.
+    pub const MAGIC: &[u8] = b"ZBKR\x01";
+
+    /// Reads a reply written by [`KeyReply::encode`], refusing trailing bytes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        decode(bytes, Self::MAGIC)
+    }
+
+    /// Writes the reply in its wire format.
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self, Self::MAGIC)
+    }
+}
+
+/// Reads `magic` followed by the postcard encoding of a message, refusing trailing bytes.
+fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8], magic: &[u8]) -> Result<T, Error> {
+    let body = bytes.strip_prefix(magic).ok_or(Error::Envelope)?;
+    match postcard::take_from_bytes(body) {
+        Ok((message, [])) => Ok(message),
+        _ => Err(Error::Envelope),
+    }
+}
+
+/// Writes `magic` followed by the postcard encoding of a message.
+fn encode(message: &impl Serialize, magic: &[u8]) -> Vec<u8> {
+    let mut bytes = magic.to_vec();
+    bytes.extend(postcard::to_allocvec(message).expect("a message always encodes"));
+    bytes
 }

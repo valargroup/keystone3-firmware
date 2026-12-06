@@ -185,9 +185,9 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "bonsai-regtest")]
-    if bonsai::is_request(&pczt.get_data()) {
-        return match bonsai::review(&pczt.get_data(), seed_fingerprint, account_index) {
-            Ok(_) => {
+    if bonsai::handles(&pczt.get_data()) {
+        return match bonsai::check(&pczt.get_data(), seed_fingerprint, account_index) {
+            Ok(()) => {
                 *checked_pczt = ZcashCheckedPczt::new(pczt.get_data()).c_ptr();
                 TransactionCheckResult::new().c_ptr()
             }
@@ -268,11 +268,9 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     // Check bound the request to the device's only Zcash account, account 0.
     #[cfg(feature = "bonsai-regtest")]
-    if bonsai::is_request(bytes) {
-        return match bonsai::review(bytes, seed_fingerprint, 0) {
-            Ok(reviewed) => {
-                TransactionParseResult::success(bonsai::display(&reviewed).c_ptr()).c_ptr()
-            }
+    if bonsai::handles(bytes) {
+        return match bonsai::display(bytes, seed_fingerprint, 0) {
+            Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };
     }
@@ -882,7 +880,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     return UREncodeResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
                 }
                 #[cfg(feature = "bonsai-regtest")]
-                let signed = if bonsai::is_request(pczt_bytes) {
+                let signed = if bonsai::handles(pczt_bytes) {
                     bonsai::sign(pczt_bytes, &seed_fingerprint, account_index, seed)
                 } else {
                     app_zcash::sign_checked_pczt(
