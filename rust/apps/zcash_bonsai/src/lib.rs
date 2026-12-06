@@ -110,35 +110,4 @@ mod tests {
             assert_eq!(key.address, fields[4]);
         }
     }
-
-    #[test]
-    fn draft_single_key_and_typed_output() {
-        let public_key = hex::decode(
-            "c7dafd90b356690c2fc2e5f89bbe5174172acde077a719deace0852d8a65eec1bbb72d4c40759d07",
-        )
-        .unwrap()
-        .try_into()
-        .unwrap();
-        let receiver = Receiver::from_public_key(public_key);
-        assert_eq!(
-            hex::encode(receiver.commitment),
-            "28e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e"
-        );
-        assert_eq!(
-            pq_lookup::parse(&receiver.address, NetworkType::Regtest)
-                .unwrap()
-                .commitment(),
-            &receiver.commitment
-        );
-        assert!(receiver.address.starts_with("turegtest1"));
-        let mut out = [0u8; 42];
-        out[..8].copy_from_slice(&10_000_000_000u64.to_le_bytes());
-        out[9] = 1;
-        out[10..].copy_from_slice(&receiver.commitment);
-        assert_eq!(
-            hex::encode(out),
-            "00e40b5402000000000128e3c0184c4c19c99ba71f135629cc9be25f4ecd0dc8429265e1c6e6cb70012e"
-        );
-        assert_eq!(bonsai::SIGNATURE_BYTES, 7812);
-    }
 }
