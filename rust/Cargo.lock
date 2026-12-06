@@ -5812,8 +5812,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-address"
-version = "7.0.0-alpha.2"
-source = "git+https://github.com/zakura-core/common.git?rev=ae5f68ebefe38b8f7381b55741a487f0827295d6#ae5f68ebefe38b8f7381b55741a487f0827295d6"
+version = "7.0.0-alpha.3"
+source = "git+https://github.com/zakura-core/common.git?rev=4ead2aa429dbb3dadf630c0f56637ebdf435923e#4ead2aa429dbb3dadf630c0f56637ebdf435923e"
 dependencies = [
  "bech32 0.11.0",
  "blake2b_simd",
@@ -5824,8 +5824,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-protocol"
-version = "7.0.0-alpha.2"
-source = "git+https://github.com/zakura-core/common.git?rev=ae5f68ebefe38b8f7381b55741a487f0827295d6#ae5f68ebefe38b8f7381b55741a487f0827295d6"
+version = "7.0.0-alpha.3"
+source = "git+https://github.com/zakura-core/common.git?rev=4ead2aa429dbb3dadf630c0f56637ebdf435923e#4ead2aa429dbb3dadf630c0f56637ebdf435923e"
 dependencies = [
  "corez",
  "hex",
