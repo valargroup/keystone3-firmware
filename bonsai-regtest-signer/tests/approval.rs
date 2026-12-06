@@ -1,5 +1,5 @@
-//! The wallet mined the funding transaction at Regtest height 109. Its disposable seed
-//! starts with 108 as a little-endian u32, followed by 28 bytes of decimal 42.
+//! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
+//! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
 use keystone_bonsai_regtest_signer::{Change, Error, Request};
 use primitives::transaction::Transaction;
 use protocol::{
@@ -10,12 +10,11 @@ use wallet_pczt::v3::Pczt;
 
 const REQUEST: &[u8] = include_bytes!("fixtures/request.pczt");
 const FUNDING: &[u8] = include_bytes!("fixtures/funding.bin");
-const ACTIVE: Option<BlockHeight> = Some(BlockHeight::from_u32(104));
-const TARGET: BlockHeight = BlockHeight::from_u32(110);
+const TARGET: BlockHeight = BlockHeight::from_u32(112);
 
 fn seed() -> [u8; 32] {
     let mut seed = [42; 32];
-    seed[..4].copy_from_slice(&108u32.to_le_bytes());
+    seed[..4].copy_from_slice(&110u32.to_le_bytes());
     seed
 }
 
@@ -34,7 +33,7 @@ fn network() -> LocalNetwork {
         nu6_2: later,
         nu6_3: later,
         nu7: later,
-        nu7_1: later,
+        nu8: later,
     }
 }
 
@@ -56,7 +55,7 @@ fn payment() -> Request<'static> {
 fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     let seed = seed();
     let signed = payment()
-        .authorize(&seed, &network(), ACTIVE, TARGET, 16384, |review| {
+        .authorize(&seed, &network(), TARGET, 16384, |review| {
             assert_eq!(review.fee_zat, 53_000);
             assert_eq!(review.outputs.len(), 2);
             assert_eq!(
@@ -74,9 +73,9 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
             true
         })
         .unwrap();
-    let original = Pczt::parse(REQUEST, &network(), ACTIVE, TARGET).unwrap();
-    let reply = Pczt::parse(&signed, &network(), ACTIVE, TARGET).unwrap();
-    let funding = Transaction::read(FUNDING, BranchId::Nu7_1).unwrap();
+    let original = Pczt::parse(REQUEST, &network(), TARGET).unwrap();
+    let reply = Pczt::parse(&signed, &network(), TARGET).unwrap();
+    let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
     let tx = original
         .combine(reply)
         .unwrap()
@@ -86,40 +85,40 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
         .unwrap();
     assert_eq!(
         tx.txid().to_string(),
-        "f3c46b1be72a79767af442128d68d8443d3d11a11e79b992e5c000eb10f3ae6a"
+        "7e870377ab0d25d09ba369ad42e9a45688ebb9b20498871621cdfe51bb9a55de"
     );
 }
 
 #[test]
 fn refuses_invalid_requests_before_approval_and_accepts_a_device_refusal() {
     assert_eq!(
-        payment().authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| false),
+        payment().authorize(&seed(), &network(), TARGET, 16384, |_| false),
         Err(Error::Declined)
     );
     assert_eq!(
-        payment().authorize(&seed(), &network(), ACTIVE, TARGET, 4096, |_| panic!()),
+        payment().authorize(&seed(), &network(), TARGET, 4096, |_| panic!()),
         Err(Error::Capacity)
     );
     assert_eq!(
-        payment().authorize(&seed(), &network(), None, TARGET, 16384, |_| panic!()),
+        payment().authorize(&seed(), &network(), BlockHeight::from_u32(102), 16384, |_| panic!()),
         Err(Error::Envelope)
     );
     let mut changed = payment();
     changed.change.as_mut().unwrap().key_index = 3;
     assert_eq!(
-        changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
+        changed.authorize(&seed(), &network(), TARGET, 16384, |_| panic!()),
         Err(Error::Change)
     );
     changed = payment();
     changed.funding_transactions = &[];
     assert_eq!(
-        changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
+        changed.authorize(&seed(), &network(), TARGET, 16384, |_| panic!()),
         Err(Error::Funding)
     );
     changed = payment();
     changed.pq_keys = &[3];
     assert_eq!(
-        changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
+        changed.authorize(&seed(), &network(), TARGET, 16384, |_| panic!()),
         Err(Error::Key)
     );
 }
