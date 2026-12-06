@@ -29,13 +29,10 @@ fn main() {
     seed[..4].copy_from_slice(&start.to_le_bytes());
     let wallet = SeedFingerprint::from_seed(&seed).unwrap().to_bytes();
     let request = fs::read(dir.join("request.pczt")).unwrap();
-    let funding = fs::read(dir.join("funding.bin")).unwrap();
     let payment = Request {
         envelope: request,
-        funding_transactions: vec![funding],
         seed_fingerprint: wallet,
         account: 0,
-        target_height: start + 2,
         legacy_keys: vec![],
         pq_keys: vec![1],
         change: Some(Change {

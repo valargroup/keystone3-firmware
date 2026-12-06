@@ -1,7 +1,7 @@
 //! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
 //! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
 use core::convert::Infallible;
-use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request, regtest};
+use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request};
 use orchard::{
     Anchor,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -12,7 +12,7 @@ use primitives::transaction::{
     fees::zip317,
 };
 use protocol::{
-    consensus::{BlockHeight, BranchId},
+    consensus::{BlockHeight, BranchId, NetworkType},
     local_consensus::LocalNetwork,
     memo::MemoBytes,
     value::Zatoshis,
@@ -41,17 +41,36 @@ fn wallet() -> [u8; 32] {
     SeedFingerprint::from_seed(&seed()).unwrap().to_bytes()
 }
 
+/// The wallet's Bonsai demo chain, where NU6 through NU8 activate at height 103.
 fn network() -> LocalNetwork {
-    regtest()
+    let early = Some(1.into());
+    let later = Some(103.into());
+    LocalNetwork {
+        overwinter: early,
+        sapling: early,
+        blossom: early,
+        heartwood: early,
+        canopy: early,
+        nu5: early,
+        nu6: later,
+        nu6_1: later,
+        nu6_2: later,
+        nu6_3: later,
+        nu7: later,
+        nu8: later,
+    }
+}
+
+/// The device's Bonsai receiver at `index` of account 0.
+fn receiver(index: u32) -> app_zcash_bonsai::Receiver {
+    app_zcash_bonsai::provision(&seed(), NetworkType::Regtest, 0, index).unwrap()
 }
 
 fn payment() -> Request {
     Request {
         envelope: REQUEST.to_vec(),
-        funding_transactions: vec![FUNDING.to_vec()],
         seed_fingerprint: wallet(),
         account: 0,
-        target_height: TARGET.into(),
         legacy_keys: vec![],
         pq_keys: vec![1],
         change: Some(Change {
@@ -129,9 +148,7 @@ fn spend_fixture_coin(builder: &mut Builder<LocalNetwork, ()>) -> Zatoshis {
     let coin = &request.pq_transparent().inputs()[0];
     builder
         .add_transparent_pq_input_external::<Infallible>(
-            &app_zcash_bonsai::provision(&seed(), 0, 1)
-                .unwrap()
-                .public_key,
+            &receiver(1).public_key,
             OutPoint::new(*coin.prevout_txid().as_ref(), coin.prevout_index()),
             *coin.coin(),
         )
@@ -143,6 +160,7 @@ fn spend_fixture_coin(builder: &mut Builder<LocalNetwork, ()>) -> Zatoshis {
 fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     let reviewed = payment().review(&wallet(), 16384).unwrap();
     let review = reviewed.review();
+    assert_eq!(review.network, NetworkType::Regtest);
     assert_eq!(review.account, 0);
     assert_eq!(review.fee_zat, 53_000);
     assert_eq!(review.outputs.len(), 2);
@@ -152,10 +170,7 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     );
     assert_eq!(review.outputs[0].amount_zat, 100_000);
     assert!(!review.outputs[0].change);
-    assert_eq!(
-        review.outputs[1].address,
-        app_zcash_bonsai::provision(&seed(), 0, 2).unwrap().address
-    );
+    assert_eq!(review.outputs[1].address, receiver(2).address);
     assert!(review.outputs[1].change);
     assert_eq!(review.outputs[1].amount_zat, 3_847_000);
     let signed = reviewed.sign(&seed(), &mut HostKeys).unwrap();
@@ -200,7 +215,7 @@ fn signs_a_legacy_input_with_the_firmware_keys() {
                 legacy_funding.transparent_bundle().unwrap().vout[0].clone(),
             )
             .unwrap();
-        let change = app_zcash_bonsai::provision(&seed(), 0, 2).unwrap();
+        let change = receiver(2);
         builder
             .add_transparent_pq_output::<Infallible>(
                 ParameterSet::Bonsai,
@@ -219,11 +234,8 @@ fn signs_a_legacy_input_with_the_firmware_keys() {
         .unwrap()
         .pczt_parts;
     let envelope = Pczt::from_parts(parts, TARGET).unwrap().serialize();
-    let mut legacy_bytes = vec![];
-    legacy_funding.write(&mut legacy_bytes).unwrap();
     let request = Request {
         envelope: envelope.clone(),
-        funding_transactions: vec![FUNDING.to_vec(), legacy_bytes],
         legacy_keys: vec![LegacyKey {
             internal: true,
             index: 4,
@@ -263,11 +275,6 @@ fn refuses_invalid_requests_and_another_seed() {
     .unwrap();
     assert_eq!(reviewed.sign(&seed(), &mut HostKeys), Err(Error::Wallet));
     assert_eq!(sign(&payment(), 4096), Err(Error::Capacity));
-    let early = Request {
-        target_height: 102,
-        ..payment()
-    };
-    assert_eq!(sign(&early, 16384), Err(Error::Envelope));
     let mut trailing = payment().encode();
     trailing.push(0);
     assert!(matches!(Request::decode(&trailing), Err(Error::Envelope)));
@@ -275,15 +282,12 @@ fn refuses_invalid_requests_and_another_seed() {
     changed.change.as_mut().unwrap().key_index = 3;
     assert_eq!(sign(&changed, 16384), Err(Error::Change));
     changed = payment();
-    changed.funding_transactions = vec![];
-    assert_eq!(sign(&changed, 16384), Err(Error::Funding));
-    changed = payment();
     changed.pq_keys = vec![3];
     assert_eq!(sign(&changed, 16384), Err(Error::Key));
 }
 
 /// A retry that already carries the signature, or its final script, fits in the capacity
-/// that holds the request and its funding, and comes back unchanged.
+/// that holds the request, and comes back unchanged.
 #[test]
 fn retries_reserve_no_reply_space_for_signed_inputs() {
     let signed = sign(&payment(), 16384).unwrap();
@@ -299,7 +303,7 @@ fn retries_reserve_no_reply_space_for_signed_inputs() {
             envelope: retry.clone(),
             ..payment()
         };
-        let reply = sign(&request, retry.len() + FUNDING.len());
+        let reply = sign(&request, retry.len());
         assert_eq!(reply.map(|reply| reply == retry), Ok(true));
     }
 }
