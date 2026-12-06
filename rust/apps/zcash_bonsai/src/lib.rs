@@ -5,7 +5,7 @@ extern crate alloc;
 use alloc::string::String;
 use bonsai::{KeyMode, SigningKey};
 use sha2::{Digest, Sha256};
-use zcash_address::unified::{pq_lookup, PqScheme};
+use zcash_address::unified::{pq_lookup, PqReceiver, PqScheme};
 use zcash_protocol::consensus::NetworkType;
 use zeroize::Zeroizing;
 use zip32::{
@@ -80,7 +80,7 @@ impl Receiver {
         Self {
             public_key,
             commitment,
-            address: pq_lookup::encode(NetworkType::Regtest, PqScheme::Bonsai, commitment),
+            address: pq_lookup::encode(NetworkType::Regtest, PqReceiver::new(PqScheme::Bonsai, commitment)),
         }
     }
 }
