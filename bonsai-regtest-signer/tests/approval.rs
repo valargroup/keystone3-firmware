@@ -2,7 +2,7 @@
 //! at Regtest height 109, and the request spends it at height 110. The disposable seed
 //! starts with 108 as a little-endian u32, followed by 28 bytes of decimal 42.
 use core::convert::Infallible;
-use keystone_bonsai_regtest_signer::{Change, Error, Request};
+use keystone_bonsai_regtest_signer::{Change, Error, Request, Review};
 use primitives::transaction::{
     Authorized, Transaction, TransactionData, TxVersion,
     builder::{BuildConfig, Builder, BundlePadding},
@@ -264,4 +264,122 @@ fn refuses_invalid_requests_before_approval_and_accepts_a_device_refusal() {
         changed.authorize(&seed(), &network(), ACTIVE, TARGET, 16384, |_| panic!()),
         Err(Error::Key)
     );
+}
+
+/// Authorizes `envelope`, which spends two receipts for device key 1.
+fn authorize_two_receipts(
+    envelope: &[u8],
+    funding: &[u8],
+    capacity: usize,
+    approve: impl FnOnce(&Review) -> bool,
+) -> Result<Vec<u8>, Error> {
+    Request {
+        envelope,
+        funding_transactions: &[funding],
+        pq_keys: &[1, 1],
+        ..payment()
+    }
+    .authorize(&seed(), &network(), ACTIVE, TARGET, capacity, approve)
+}
+
+/// The smallest capacity that admits `envelope` with its funding transaction and the reply
+/// with one bare signature for each of `unsigned` inputs.
+fn smallest_capacity(envelope: &[u8], funding: &[u8], unsigned: usize) -> usize {
+    (envelope.len() + funding.len()).max(envelope.len() + 7816 * unsigned)
+}
+
+fn refuse_before_review(
+    envelope: &[u8],
+    funding: &[u8],
+    capacity: usize,
+) -> Result<Vec<u8>, Error> {
+    authorize_two_receipts(envelope, funding, capacity, |_| {
+        panic!("an undersized capacity reached review")
+    })
+}
+
+/// Returns a request for two receipts of device key 1, its funding transaction and the
+/// device's signed reply.
+fn two_receipts() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (envelope, funding) = build_payment(&[1, 1], 2_000_000, 53_000);
+    let capacity = smallest_capacity(&envelope, &funding, 2);
+    let reply = authorize_two_receipts(&envelope, &funding, capacity, |_| true).unwrap();
+    (envelope, funding, reply)
+}
+
+fn parse(bytes: &[u8]) -> Pczt {
+    Pczt::parse(bytes, &network(), ACTIVE, TARGET).unwrap()
+}
+
+/// A retry that already carries some signatures needs reply space only for the others.
+#[test]
+fn reserves_reply_space_only_for_unsigned_inputs() {
+    let (envelope, funding, reply) = two_receipts();
+    let fund = Transaction::read(&funding[..], BranchId::Nu7_1).unwrap();
+    let signed = parse(&reply);
+    let receipts = signed.pq_transparent().inputs();
+    assert_ne!(receipts[0].signature(), receipts[1].signature());
+    for mask in 0u8..4 {
+        let mut partial = parse(&envelope);
+        partial
+            .sign_bonsai(core::slice::from_ref(&fund), |r| {
+                let &[i] = r.pq_inputs() else {
+                    panic!("one input per signing request")
+                };
+                Ok::<_, Infallible>(
+                    (mask & (1 << i) != 0).then(|| receipts[i].signature().unwrap().to_vec()),
+                )
+            })
+            .unwrap();
+        let bytes = partial.serialize();
+        let unsigned = 2 - mask.count_ones() as usize;
+        let capacity = smallest_capacity(&bytes, &funding, unsigned);
+        assert_eq!(
+            refuse_before_review(&bytes, &funding, capacity - 1),
+            Err(Error::Capacity)
+        );
+        let retried = authorize_two_receipts(&bytes, &funding, capacity, |_| true);
+        assert_eq!(
+            retried.map(|r| r == reply),
+            Ok(true),
+            "signature mask {mask:02b}"
+        );
+    }
+}
+
+/// A finalized request fits at its own size, and approval returns it unchanged.
+#[test]
+fn returns_a_finalized_request_unchanged() {
+    let (envelope, funding, reply) = two_receipts();
+    let fund = Transaction::read(&funding[..], BranchId::Nu7_1).unwrap();
+    let finalized = parse(&envelope)
+        .combine(parse(&reply))
+        .unwrap()
+        .finalize()
+        .unwrap();
+    for input in finalized.pq_transparent().inputs() {
+        assert!(input.signature().is_none() && input.script_sig().is_some());
+    }
+    let extracted = |pczt: &Pczt| {
+        let mut bytes = Vec::new();
+        let tx = pczt.extract(core::slice::from_ref(&fund)).unwrap();
+        tx.write(&mut bytes).unwrap();
+        bytes
+    };
+    let bytes = finalized.serialize();
+    let capacity = smallest_capacity(&bytes, &funding, 0);
+    // The finalized request and its funding fill the 16,384-byte transport capacity that
+    // the live-chain adapter passes.
+    assert_eq!(capacity, 16_384);
+    assert_eq!(
+        refuse_before_review(&bytes, &funding, capacity - 1),
+        Err(Error::Capacity)
+    );
+    assert_eq!(
+        authorize_two_receipts(&bytes, &funding, capacity, |_| false),
+        Err(Error::Declined)
+    );
+    let returned = authorize_two_receipts(&bytes, &funding, capacity, |_| true).unwrap();
+    assert!(returned == bytes, "the device changed a finalized request");
+    assert!(extracted(&parse(&returned)) == extracted(&finalized));
 }
