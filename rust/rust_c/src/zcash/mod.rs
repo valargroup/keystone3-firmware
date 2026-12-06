@@ -44,8 +44,8 @@ use zcash_vendor::{pczt::Pczt, zcash_protocol::consensus::MainNetwork};
 pub(crate) const ACCOUNT_NETWORK: MainNetwork = MainNetwork;
 
 /// A Bonsai Regtest build exports a Regtest account, with the upgrade schedule of the
-/// Bonsai signer's `regtest()`. Its ordinary PCZT flows stay on mainnet and refuse
-/// Regtest payments.
+/// wallet's Bonsai demo chain, where NU6 through NU8 activate at height 103. Its ordinary
+/// PCZT flows stay on mainnet and refuse Regtest payments.
 #[cfg(feature = "bonsai-regtest")]
 pub(crate) const ACCOUNT_NETWORK: zcash_vendor::zcash_protocol::local_consensus::LocalNetwork = {
     use zcash_vendor::zcash_protocol::consensus::BlockHeight;
@@ -136,7 +136,13 @@ pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
     }
     let seed = slice::from_raw_parts_mut(seed, seed_len as usize);
     let receiver = if !public_key.is_null() && public_key_len == 40 {
-        app_zcash::bonsai::provision(seed, account, key_index).ok()
+        app_zcash::bonsai::provision(
+            seed,
+            keystone_bonsai_regtest_signer::Network::Regtest.into(),
+            account,
+            key_index,
+        )
+        .ok()
     } else {
         None
     };

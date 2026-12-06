@@ -1,4 +1,5 @@
-//! Bonsai receiver provisioning for a device paired to a disposable Regtest wallet.
+//! Bonsai receiver provisioning for a device paired to a test wallet. The keys follow the
+//! software wallet's provisional derivation, so they are not for live funds.
 #![no_std]
 
 extern crate alloc;
@@ -6,14 +7,14 @@ use alloc::string::String;
 use bonsai::{KeyMode, SigningKey};
 use sha2::{Digest, Sha256};
 use zcash_address::unified::{pq_lookup, PqReceiver, PqScheme};
-use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zeroize::Zeroizing;
 use zip32::{
     registered::{self, PathElement},
     ChildIndex,
 };
 
-/// A Regtest Bonsai receiver owned by the device account at the requested child index.
+/// A Bonsai receiver owned by the device account at the requested child index.
 pub struct Receiver {
     pub public_key: [u8; 40],
     pub commitment: [u8; 32],
@@ -26,27 +27,47 @@ pub enum DerivationError {
     Seed,
 }
 
-/// Derives the wallet's regular Bonsai key for a single index. Returns public data only.
-/// Version one uses wallet #423's provisional registered ZIP 32 path and context.
-pub fn provision(seed: &[u8], account: u32, index: u32) -> Result<Receiver, DerivationError> {
+/// Derives the wallet's regular Bonsai key on `network` for a single index. Returns public
+/// data only.
+pub fn provision(
+    seed: &[u8],
+    network: NetworkType,
+    account: u32,
+    index: u32,
+) -> Result<Receiver, DerivationError> {
     Ok(Receiver::from_public_key(
-        derive_regular_key(seed, account, index)?.public_key(),
+        network,
+        derive_regular_key(seed, network, account, index)?.public_key(),
     ))
 }
 
-/// Derives the private key used by the device's reviewed Regtest signing operation.
+/// Derives the private key the device signs with, at the software wallet's provisional
+/// registered ZIP 32 path `coin_type' / account' / index'`. The tag on the index binds
+/// derivation version 1, the Bonsai scheme, the regular profile and the network, which
+/// separates Testnet from Regtest.
 pub fn derive_regular_key(
     seed: &[u8],
+    network: NetworkType,
     account: u32,
     index: u32,
 ) -> Result<SigningKey, DerivationError> {
     if account >= (1 << 31) || index >= (1 << 31) - 1 {
         return Err(DerivationError::Origin);
     }
+    let tag = [
+        1,
+        1,
+        0,
+        match network {
+            NetworkType::Main => 0,
+            NetworkType::Test => 1,
+            NetworkType::Regtest => 2,
+        },
+    ];
     let path = [
-        PathElement::new(ChildIndex::hardened(1), &[]),
+        PathElement::new(ChildIndex::hardened(network.coin_type()), &[]),
         PathElement::new(ChildIndex::hardened(account), &[]),
-        PathElement::new(ChildIndex::hardened(index), &[1, 1, 0, 2]),
+        PathElement::new(ChildIndex::hardened(index), &tag),
     ];
     let material = Zeroizing::new(
         registered::cryptovalue_from_subpath(
@@ -71,7 +92,7 @@ pub fn derive_regular_key(
 }
 
 impl Receiver {
-    fn from_public_key(public_key: [u8; 40]) -> Self {
+    fn from_public_key(network: NetworkType, public_key: [u8; 40]) -> Self {
         let mut body = [0u8; 42];
         body[0] = 40;
         body[1..41].copy_from_slice(&public_key);
@@ -80,10 +101,7 @@ impl Receiver {
         Self {
             public_key,
             commitment,
-            address: pq_lookup::encode(
-                NetworkType::Regtest,
-                PqReceiver::new(PqScheme::Bonsai, commitment),
-            ),
+            address: pq_lookup::encode(network, PqReceiver::new(PqScheme::Bonsai, commitment)),
         }
     }
 }
@@ -99,15 +117,22 @@ mod tests {
             .filter(|row| !row.starts_with('#'))
         {
             let fields: alloc::vec::Vec<_> = row.split_whitespace().collect();
+            let network = match fields[0] {
+                "main" => NetworkType::Main,
+                "test" => NetworkType::Test,
+                "regtest" => NetworkType::Regtest,
+                other => panic!("unknown network {other}"),
+            };
             let key = provision(
                 &seed,
-                fields[0].parse().unwrap(),
+                network,
                 fields[1].parse().unwrap(),
+                fields[2].parse().unwrap(),
             )
             .unwrap();
-            assert_eq!(hex::encode(key.public_key), fields[2]);
-            assert_eq!(hex::encode(key.commitment), fields[3]);
-            assert_eq!(key.address, fields[4]);
+            assert_eq!(hex::encode(key.public_key), fields[3]);
+            assert_eq!(hex::encode(key.commitment), fields[4]);
+            assert_eq!(key.address, fields[5]);
         }
     }
 }
