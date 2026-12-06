@@ -420,8 +420,10 @@ name = "keystone-bonsai-regtest-signer"
 version = "0.1.0"
 dependencies = [
  "app_zcash_bonsai",
+ "rand",
  "secp256k1",
  "zakura-address",
+ "zakura-orchard",
  "zakura-pczt",
  "zakura-primitives",
  "zakura-protocol",
