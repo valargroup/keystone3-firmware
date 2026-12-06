@@ -88,8 +88,7 @@ impl Request<'_> {
         if received > transport_capacity {
             return Err(Error::Capacity);
         }
-        let mut pczt =
-            Pczt::parse(self.envelope, network, target).map_err(|_| Error::Envelope)?;
+        let mut pczt = Pczt::parse(self.envelope, network, target).map_err(|_| Error::Envelope)?;
         let pq = pczt.pq_transparent();
         let legacy = pczt.transparent();
         if self.legacy_keys.len() != legacy.inputs().len()
@@ -202,7 +201,10 @@ impl Request<'_> {
                 }
             }
             outputs.push(ReviewedOutput {
-                address: pq_lookup::encode(regtest, PqReceiver::new(PqScheme::Bonsai, *coin.commitment())),
+                address: pq_lookup::encode(
+                    regtest,
+                    PqReceiver::new(PqScheme::Bonsai, *coin.commitment()),
+                ),
                 amount_zat: coin.value().into_u64(),
                 change: change.is_some(),
             });

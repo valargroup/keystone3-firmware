@@ -80,7 +80,10 @@ impl Receiver {
         Self {
             public_key,
             commitment,
-            address: pq_lookup::encode(NetworkType::Regtest, PqReceiver::new(PqScheme::Bonsai, commitment)),
+            address: pq_lookup::encode(
+                NetworkType::Regtest,
+                PqReceiver::new(PqScheme::Bonsai, commitment),
+            ),
         }
     }
 }

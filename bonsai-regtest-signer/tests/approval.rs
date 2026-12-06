@@ -100,7 +100,13 @@ fn refuses_invalid_requests_before_approval_and_accepts_a_device_refusal() {
         Err(Error::Capacity)
     );
     assert_eq!(
-        payment().authorize(&seed(), &network(), BlockHeight::from_u32(102), 16384, |_| panic!()),
+        payment().authorize(
+            &seed(),
+            &network(),
+            BlockHeight::from_u32(102),
+            16384,
+            |_| panic!()
+        ),
         Err(Error::Envelope)
     );
     let mut changed = payment();

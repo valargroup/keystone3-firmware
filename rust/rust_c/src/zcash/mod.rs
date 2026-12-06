@@ -95,8 +95,11 @@ pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
 ) -> *mut SimpleResponse<c_char> {
     use crate::common::errors::ErrorCodes;
     let invalid = || {
-        SimpleResponse::error(ErrorCodes::InvalidData, "Invalid Bonsai provision request".into())
-            .simple_c_ptr()
+        SimpleResponse::error(
+            ErrorCodes::InvalidData,
+            "Invalid Bonsai provision request".into(),
+        )
+        .simple_c_ptr()
     };
     if seed.is_null() {
         return invalid();
