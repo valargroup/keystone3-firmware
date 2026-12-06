@@ -27,7 +27,8 @@ pub enum DerivationError {
 }
 
 /// Derives the wallet's regular Bonsai key for a single index. Returns public data only.
-/// Version one uses wallet #423's provisional registered ZIP 32 path and context.
+/// Version one uses wallet #423's provisional registered ZIP 32 path and context, and the
+/// Bonsai 0.2.0 key generation that wallet-libraries and Common use.
 pub fn provision(seed: &[u8], account: u32, index: u32) -> Result<Receiver, DerivationError> {
     Ok(Receiver::from_public_key(
         derive_regular_key(seed, account, index)?.public_key(),
@@ -106,6 +107,28 @@ mod tests {
             assert_eq!(hex::encode(key.commitment), fields[3]);
             assert_eq!(key.address, fields[4]);
         }
+    }
+
+    #[test]
+    fn device_signature_matches_the_wallet_and_the_release_verifier() {
+        // The host signer frames a PQ digest as the context length, Common's Regtest
+        // Bonsai signing context, then the digest.
+        let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let context = b"ZCASH/PQ/OUT/regtest\x00\x01";
+        let mut message = alloc::vec![context.len() as u8];
+        message.extend_from_slice(context);
+        message.extend_from_slice(&[7; 32]);
+        let signature = derive_regular_key(&seed, 0, 0).unwrap().sign(&message);
+        // wallet-libraries 390da058 (SeedPqSigner::sign) produced the same signature bytes.
+        assert_eq!(
+            hex::encode(Sha256::digest(signature)),
+            "0aa56e5ea37192f471ede208a87d40b5909ff95028641ef03eba83db22ff53b2"
+        );
+        let public_key = provision(&seed, 0, 0).unwrap().public_key;
+        assert!(bonsai::verify(&public_key, &message, &signature));
+        let last = message.len() - 1;
+        message[last] ^= 1;
+        assert!(!bonsai::verify(&public_key, &message, &signature));
     }
 
     #[test]

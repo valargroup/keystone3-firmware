@@ -382,7 +382,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "sphincs",
- "zpq-sha2-160 0.1.0 (git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d)",
+ "zpq-sha2-160 0.1.0",
 ]
 
 [[package]]
@@ -563,7 +563,7 @@ dependencies = [
  "zakura-protocol",
  "zeroize",
  "zip32 0.2.1",
- "zpq-sha2-160 0.1.0 (git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6)",
+ "zpq-sha2-160 0.2.0",
 ]
 
 [[package]]
@@ -6148,17 +6148,17 @@ dependencies = [
 [[package]]
 name = "zpq-sha2-160"
 version = "0.1.0"
-source = "git+https://github.com/valargroup/bonsai.git?rev=b8e24e25e22a3353007d755ca36e3f3e7f217eb6#b8e24e25e22a3353007d755ca36e3f3e7f217eb6"
+source = "git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d#db950b52933c726dc52ad6c4ae324eba922e8c7d"
 dependencies = [
- "hmac 0.12.1",
  "sha2 0.10.9",
  "zeroize",
 ]
 
 [[package]]
 name = "zpq-sha2-160"
-version = "0.1.0"
-source = "git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d#db950b52933c726dc52ad6c4ae324eba922e8c7d"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79d4796a80cd85fe8dc4621fd21f827728e1b2853963a39df17b8767211ff517"
 dependencies = [
  "sha2 0.10.9",
  "zeroize",

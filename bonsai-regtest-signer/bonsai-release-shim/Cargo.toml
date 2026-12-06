@@ -1,0 +1,16 @@
+# Common b1904be requires Bonsai ^0.1.0 from git revision b8e24e2, whose labels predate the
+# 0.2.0 release. This package takes that name and version and re-exports the 0.2.0 release,
+# so the host wallet verifies with the release that the device signs with. Remove it once
+# the signer depends on a Common revision that requires Bonsai 0.2.0 (Common #802).
+[package]
+name = "zpq-sha2-160"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+release = { package = "zpq-sha2-160", version = "0.2.0", default-features = false }
+
+[features]
+sign = ["release/sign"]
+std = ["release/std"]
