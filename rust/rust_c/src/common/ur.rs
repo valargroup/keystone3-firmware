@@ -800,16 +800,14 @@ mod tests {
     #[test]
     fn zcash_address_text_qr_owns_and_releases_its_payload() {
         use crate::common::qrcode::parse_qrcode_text;
-        use crate::zcash::{verify_zcash_address, zcash_address_qr_text, ZcashAddressVerification};
-        let key = keystore::algorithms::zcash::derive_ufvk(
-            &zcash_vendor::zcash_protocol::consensus::MainNetwork,
-            &[1; 32],
-            "m/32'/133'/0'",
-        )
-        .unwrap();
-        let text =
-            app_zcash::get_address(&zcash_vendor::zcash_protocol::consensus::MainNetwork, &key)
-                .unwrap();
+        use crate::zcash::{
+            verify_zcash_address, zcash_address_qr_text, ZcashAddressVerification, ACCOUNT_NETWORK,
+        };
+        use zcash_vendor::zcash_protocol::consensus::NetworkConstants;
+        let path = alloc::format!("m/32'/{}'/0'", ACCOUNT_NETWORK.coin_type());
+        let key =
+            keystore::algorithms::zcash::derive_ufvk(&ACCOUNT_NETWORK, &[1; 32], &path).unwrap();
+        let text = app_zcash::get_address(&ACCOUNT_NETWORK, &key).unwrap();
         let input = CString::new(text.as_bytes()).unwrap();
         let key = CString::new(key).unwrap();
         unsafe {

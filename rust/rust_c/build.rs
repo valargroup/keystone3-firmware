@@ -71,6 +71,8 @@ fn main() {
         v.push_str("#define FEATURE_ZCASH\n");
         #[cfg(feature = "monero")]
         v.push_str("#define FEATURE_MONERO\n");
+        #[cfg(feature = "bonsai-regtest")]
+        v.push_str("#define FEATURE_BONSAI_REGTEST\n");
         v
     });
     assert!(!features.is_empty(), "No build variant enabled");

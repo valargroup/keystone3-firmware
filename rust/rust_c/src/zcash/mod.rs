@@ -38,6 +38,33 @@ use ur_registry::zcash::zcash_sign_batch::ZcashSignBatch;
 #[cfg(feature = "cypherpunk")]
 use zcash_vendor::pczt::roles::signer::batch::{BatchSignRequest, BatchSignResponse};
 use zcash_vendor::{pczt::Pczt, zcash_protocol::consensus::MainNetwork};
+
+/// The network the device exports its Zcash account for.
+#[cfg(not(feature = "bonsai-regtest"))]
+pub(crate) const ACCOUNT_NETWORK: MainNetwork = MainNetwork;
+
+/// A Bonsai Regtest build exports a Regtest account, with the upgrade schedule of the
+/// Bonsai signer's `regtest()`. Its ordinary PCZT flows stay on mainnet and refuse
+/// Regtest payments.
+#[cfg(feature = "bonsai-regtest")]
+pub(crate) const ACCOUNT_NETWORK: zcash_vendor::zcash_protocol::local_consensus::LocalNetwork = {
+    use zcash_vendor::zcash_protocol::consensus::BlockHeight;
+    let early = Some(BlockHeight::from_u32(1));
+    let later = Some(BlockHeight::from_u32(103));
+    zcash_vendor::zcash_protocol::local_consensus::LocalNetwork {
+        overwinter: early,
+        sapling: early,
+        blossom: early,
+        heartwood: early,
+        canopy: early,
+        nu5: early,
+        nu6: later,
+        nu6_1: later,
+        nu6_2: later,
+        nu6_3: later,
+        nu7: later,
+    }
+};
 use zeroize::Zeroize;
 
 // Cap both per-PCZT overhead and variable-size payload data to leave headroom
@@ -57,7 +84,7 @@ pub unsafe extern "C" fn derive_zcash_ufvk(
 ) -> *mut SimpleResponse<c_char> {
     let seed = extract_array!(seed, u8, seed_len as usize);
     let account_path = unsafe { recover_c_char(account_path) };
-    let ufvk_text = derive_ufvk(&MainNetwork, seed, &account_path);
+    let ufvk_text = derive_ufvk(&ACCOUNT_NETWORK, seed, &account_path);
     let result = match ufvk_text {
         Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
         Err(e) => SimpleResponse::from(e).simple_c_ptr(),
@@ -129,7 +156,7 @@ pub unsafe extern "C" fn generate_zcash_default_address(
     ufvk_text: PtrString,
 ) -> *mut SimpleResponse<c_char> {
     let ufvk_text = unsafe { recover_c_char(ufvk_text) };
-    let address = get_address(&MainNetwork, &ufvk_text);
+    let address = get_address(&ACCOUNT_NETWORK, &ufvk_text);
     match address {
         Ok(text) => SimpleResponse::success(convert_c_char(text)).simple_c_ptr(),
         Err(e) => SimpleResponse::from(e).simple_c_ptr(),
@@ -1659,7 +1686,7 @@ pub unsafe extern "C" fn verify_zcash_address(
     if !address_ok {
         return ZcashAddressInvalid;
     }
-    match app_zcash::address_verification::verify(&MainNetwork, &key, &text) {
+    match app_zcash::address_verification::verify(&ACCOUNT_NETWORK, &key, &text) {
         VerificationResult::Owned => ZcashAddressOwned,
         VerificationResult::NotOwned => ZcashAddressNotOwned,
         VerificationResult::InvalidAddress => ZcashAddressInvalid,

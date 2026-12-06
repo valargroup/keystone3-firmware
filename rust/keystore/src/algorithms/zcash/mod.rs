@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 use bitcoin::bip32::{ChildNumber, DerivationPath};
 use zcash_vendor::{
     zcash_keys::keys::UnifiedSpendingKey,
-    zcash_protocol::consensus,
+    zcash_protocol::consensus::{self, NetworkConstants},
     zip32::{self, fingerprint::SeedFingerprint},
 };
 
@@ -25,16 +25,16 @@ pub fn derive_ufvk<P: consensus::Parameters>(
             "invalid account path: {account_path}"
         )));
     }
-    //should be hardened(32) hardened(133) hardened(account_id)
+    // ZIP 32 account path: hardened(32) / hardened(coin type of `params`) / hardened(account)
     let purpose = account_path[0];
     let coin_type = account_path[1];
     let account_id = account_path[2];
     match (purpose, coin_type, account_id) {
         (
             ChildNumber::Hardened { index: 32 },
-            ChildNumber::Hardened { index: 133 },
+            ChildNumber::Hardened { index: coin_type },
             ChildNumber::Hardened { index: account_id },
-        ) => {
+        ) if coin_type == params.coin_type() => {
             let account_index = zip32::AccountId::try_from(account_id)
                 .map_err(|_e| KeystoreError::DerivationError("invalid account index".into()))?;
             let usk = UnifiedSpendingKey::from_seed(params, seed, account_index)
@@ -167,5 +167,16 @@ mod tests {
         let result = calculate_seed_fingerprint(&ff_seed);
         assert!(result.is_err());
         assert!(matches!(result, Err(KeystoreError::SeedError(_))));
+    }
+
+    #[test]
+    fn account_path_uses_the_network_coin_type() {
+        use zcash_vendor::{
+            zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::consensus::TEST_NETWORK,
+        };
+        let seed = [7u8; 32];
+        let ufvk = derive_ufvk(&TEST_NETWORK, &seed, "m/32'/1'/0'").unwrap();
+        assert!(UnifiedFullViewingKey::decode(&TEST_NETWORK, &ufvk).is_ok());
+        assert!(derive_ufvk(&TEST_NETWORK, &seed, "m/32'/133'/0'").is_err());
     }
 }
