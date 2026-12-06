@@ -898,6 +898,30 @@ mod legacy_tests {
             ))
         );
     }
+
+    #[test]
+    fn legacy_checks_parses_and_signs_nu8_payments() {
+        for sample in [
+            pczt::legacy_test_support::legacy_transparent_sample(),
+            pczt::legacy_test_support::legacy_transparent_v6_sample(),
+        ] {
+            let bytes = pczt_with_consensus_branch_id(&sample.bytes, BranchId::Nu8);
+            let checked = check_pczt_multi_coins(
+                &MainNetwork,
+                &bytes,
+                &sample.xpub,
+                &sample.seed_fingerprint,
+                0,
+            )
+            .expect("an NU8 payment should pass the check");
+            parse_pczt_multi_coins(&MainNetwork, &checked, &sample.seed_fingerprint)
+                .expect("an NU8 payment should parse");
+            let signed = sign_pczt(&checked, &sample.seed).expect("an NU8 payment should sign");
+            ::pczt::roles::spend_finalizer::SpendFinalizer::new(Pczt::parse(&signed).unwrap())
+                .finalize_spends()
+                .expect("the transparent input should be signed");
+        }
+    }
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -2546,6 +2570,50 @@ mod tests {
             .filter(|action| action.spend().spend_auth_sig().is_some())
             .count();
         assert_eq!(signed_actions, 2);
+    }
+
+    #[test]
+    fn test_check_and_sign_nu8_orchard_and_ironwood_payments() {
+        let network = pczt::test_support::Nu6_3Network;
+        for sample in [
+            pczt::test_support::sample_orchard_change_pczt(),
+            pczt::test_support::sample_ironwood_pczt(),
+        ] {
+            let (mut prefix, rest) =
+                postcard::take_from_bytes::<PcztWirePrefix>(&sample.bytes[8..]).unwrap();
+            prefix.global.consensus_branch_id = consensus::BranchId::Nu8.into();
+            let mut bytes = sample.bytes[..8].to_vec();
+            bytes = postcard::to_extend(&prefix, bytes).unwrap();
+            bytes.extend_from_slice(rest);
+
+            let checked = check_pczt_cypherpunk(
+                &network,
+                &bytes,
+                &sample.ufvk_text,
+                &sample.seed_fingerprint,
+                0,
+            )
+            .expect("an NU8 payment should pass the check");
+            let signed = sign_checked_pczt(
+                &network,
+                &checked,
+                &sample.seed,
+                &sample.seed_fingerprint,
+                0,
+            )
+            .expect("an NU8 payment should sign");
+            let signed = Pczt::parse(&signed).unwrap();
+            assert_eq!(
+                *signed.global().consensus_branch_id(),
+                u32::from(consensus::BranchId::Nu8)
+            );
+            assert!(signed
+                .orchard()
+                .actions()
+                .iter()
+                .chain(signed.ironwood().actions())
+                .any(|action| action.spend().spend_auth_sig().is_some()));
+        }
     }
 
     #[test]

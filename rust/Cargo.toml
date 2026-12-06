@@ -126,7 +126,16 @@ zeroize = { version = "1.8.2", default-features = false }
 # third party dependencies end
 
 # The Bonsai Regtest signer's Common crates come from the revision its PCZT crate uses.
+# The Zcash keystone releases come from a branch of them that knows NU8's consensus branch ID.
 [patch.crates-io]
+f4jumble = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+pczt = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+zcash_address = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+zcash_encoding = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+zcash_keys = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+zcash_primitives = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+zcash_protocol = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
+zcash_transparent = { git = "https://github.com/valargroup/librustzcash.git", rev = "22b1d44857e3f5a2e809ef9409bc5580c4f69071" }
 zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
 zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
 zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }

@@ -63,6 +63,7 @@ pub(crate) const ACCOUNT_NETWORK: zcash_vendor::zcash_protocol::local_consensus:
         nu6_2: later,
         nu6_3: later,
         nu7: later,
+        nu8: later,
     }
 };
 use zeroize::Zeroize;
