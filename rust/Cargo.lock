@@ -562,7 +562,7 @@ dependencies = [
  "zakura-address",
  "zakura-protocol",
  "zeroize",
- "zip32 0.2.1",
+ "zip32",
  "zpq-sha2-160",
 ]
 
@@ -3400,7 +3400,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zeroize",
- "zip32 0.3.0",
+ "zip32",
 ]
 
 [[package]]
@@ -4410,7 +4410,7 @@ dependencies = [
  "zcash_note_encryption",
  "zcash_spec",
  "zeroize",
- "zip32 0.3.0",
+ "zip32",
 ]
 
 [[package]]
@@ -5928,7 +5928,7 @@ dependencies = [
  "zcash_encoding",
  "zcash_protocol",
  "zcash_transparent",
- "zip32 0.3.0",
+ "zip32",
 ]
 
 [[package]]
@@ -6034,7 +6034,7 @@ dependencies = [
  "zcash_protocol",
  "zcash_script",
  "zcash_spec",
- "zip32 0.3.0",
+ "zip32",
 ]
 
 [[package]]
@@ -6075,7 +6075,7 @@ dependencies = [
  "zcash_keys",
  "zcash_protocol",
  "zcash_transparent",
- "zip32 0.3.0",
+ "zip32",
 ]
 
 [[package]]
@@ -6116,19 +6116,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.104",
-]
-
-[[package]]
-name = "zip32"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b64bf5186a8916f7a48f2a98ef599bf9c099e2458b36b819e393db1c0e768c4b"
-dependencies = [
- "bech32 0.11.0",
- "blake2b_simd",
- "memuse",
- "subtle",
- "zcash_spec",
 ]
 
 [[package]]

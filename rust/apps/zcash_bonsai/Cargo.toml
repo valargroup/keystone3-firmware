@@ -9,7 +9,7 @@ bonsai = { package = "zpq-sha2-160", version = "0.2.0", default-features = false
 zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6", default-features = false }
 zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6", default-features = false }
 sha2.workspace = true
-zip32 = { version = "0.2", default-features = false }
+zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
 zeroize.workspace = true
 
 [dev-dependencies]
