@@ -11,7 +11,7 @@ verification of hash-based signatures on the device:
 | `bonsai T 2 nodes` | 10,000 calls to Bonsai's T over two nodes, a tree parent: one SHA-512 compression each | `zpq-sha2-160` |
 | `bonsai T 53 nodes` | 1,000 calls to T over 53 nodes, compressing a one-time public key: nine SHA-512 compressions each, shown per block | `zpq-sha2-160` |
 | `bonsai SHA-512 core` | 10,000 SHA-512 compressions of one 128-byte block through the core Bonsai signs and verifies with, which here is lib25519's Cortex-M4 assembly. `SHA-512 block` times the same work in `sha2` | `zpq-sha2-160` |
-| `bonsai regular` | Bonsai (ZPQ-SHA2-160), the scheme the Zcash PQ transparent ZIP proposes: 7,812-byte signatures, 40-byte public keys. A regular key builds a 512-leaf top tree, as hardware wallets and phones do | `zpq-sha2-160` from valargroup/bonsai with its `trace` and `sha512-m4-asm` features |
+| `bonsai regular` | Bonsai (ZPQ-SHA2-160), the scheme the Zcash PQ transparent ZIP proposes: 7,812-byte signatures, 40-byte public keys. A regular key builds a 512-leaf top tree, as hardware wallets and phones do | `zpq-sha2-160` 0.2.0 with its `trace` and `sha512-m4-asm` features |
 | `bonsai custody` | The same scheme with a custody key, which builds all 65,536 top-tree leaves, as busy servers do. Its key setup takes minutes, so it is last | `zpq-sha2-160` |
 | `lean192 wots h20 b8`, `... cache-2`, `... cache-4` | The experimental 192-bit leanSphincs family over SHA2 (SHA-256 for chain steps, SHA-512 for multi-node hashes) with the WOTS forest as the few-time signature: one tree of height 20 (2^24 signatures, sphincs.art's lowest lifetime) pruned to a kept subtree of 2^8 leaves. The plain row keeps the whole kept subtree in memory; `cache-2` and `cache-4` drop its bottom 2 or 4 levels and regenerate them on each signature, using less memory for more signing work. Its security is not proved; see sphincs.art | `sphincs::level192` from valargroup/sphincs.art |
 
@@ -19,10 +19,11 @@ Every run derives keys from fixed seeds and signs a fixed message, so runs repea
 signature is verified; a failure is reported as an error, not as a time. Production builds do
 not contain the benchmark.
 
-The Bonsai rows use valargroup/bonsai branch `adam/keystone-sha512-asm` (pinned by commit). It
-speeds up the signer on microcontrollers without changing its keys or signatures, and adds two
-features the bench turns on: `trace`, which reports each phase's time and counts every hash, and
-`sha512-m4-asm`, which runs SHA-512 on lib25519's Cortex-M4 assembly (public domain, CC0-1.0).
+The Bonsai rows use the `zpq-sha2-160` 0.2.0 release, the version that wallets and Common use.
+It includes the microcontroller speedups and two features the bench turns on: `trace`, which
+reports each phase's time and counts every hash, and `sha512-m4-asm`, which runs SHA-512 on
+lib25519's Cortex-M4 assembly (public domain, CC0-1.0). Its key and signature labels differ from
+the earlier pins', so its keys and signatures differ too.
 
 The `sphincs` dependency is valargroup/sphincs.art branch `roman/mac/claude/no-std-keystone-192-cache`:
 the experimental 192-bit family and its bounded tree cache from branch
@@ -71,9 +72,8 @@ counts by the `SHA-256 block` and `bonsai SHA-512 core` rows' times shows how mu
 hashing.
 
 A regular Bonsai run also logs `PQCHECK bonsai-regular it=1 pk=ok sig=ok sig_sha256=...` once.
-It compares the first public key and signature with what Bonsai produced for the same seeds
-before these speedups (commit `d5fe969`), so `MISMATCH` in place of `ok` means the output
-changed.
+It compares the first public key and signature with what Bonsai 0.2.0 produces for the same
+seeds on a computer, so `MISMATCH` in place of `ok` means the device's output differs.
 
 Each run also logs `PQRUN` (what ran and how), `PQRESULT` (each row's times and sizes) and, on
 the device, `PQMEM` (stack left over, and the lowest free on-chip heap and PSRAM seen). The lines
