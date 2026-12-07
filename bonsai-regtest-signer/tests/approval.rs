@@ -759,3 +759,67 @@ fn verifies_existing_signatures_beside_a_legacy_input() {
         Err(Error::InvalidSignature(0))
     );
 }
+
+/// The device reserves reply space for exactly the signatures it adds. A two-coin request
+/// fits at the size of the device's reply, and is refused before review one byte below it:
+/// with no input signed, with either or both signed, with both final, and with input 0
+/// final beside an unsigned input 1. Signed at that size, a request comes back as that
+/// reply, byte for byte.
+#[test]
+fn reserves_the_exact_reply_size_for_unsigned_inputs() {
+    let (request, reply) = two_coins_signed();
+    let request_with = |envelope| Request {
+        envelope,
+        ..request.clone()
+    };
+    let partial = |signed| with_signatures(&request.envelope, reply, |index| index == signed);
+    let finalized = finalize(&request.envelope, reply);
+    let script = finalized.pq_transparent().inputs()[1].script_sig().unwrap();
+    let finalized = finalized.serialize();
+    // Input 0 is final, and input 1 waits for a signature. Signing is deterministic, so
+    // the wallet's signer adds the device's signature from the shared reply.
+    let final_first = replace(
+        &finalized,
+        &postcard::to_allocvec(&Some(&script.0.0)).unwrap(),
+        &[0],
+    );
+    let final_first_reply = with_signatures(&final_first, reply, |index| index == 1);
+    let cases = [
+        (request.envelope.clone(), reply),
+        (partial(0), reply),
+        (partial(1), reply),
+        (reply.clone(), reply),
+        (finalized.clone(), &finalized),
+        (final_first, &final_first_reply),
+    ];
+    for (envelope, reply) in &cases {
+        let review = |capacity| {
+            request_with(envelope.clone())
+                .review(&wallet(), capacity)
+                .map(|_| ())
+        };
+        assert_eq!(review(reply.len()), Ok(()));
+        assert_eq!(review(reply.len() - 1), Err(Error::Capacity));
+    }
+    // Signing the first case made the shared reply. The last case would repeat the
+    // signature of input 1 that the second case makes.
+    for (envelope, reply) in &cases[1..5] {
+        assert_eq!(
+            sign(&request_with(envelope.clone()), reply.len()).as_ref(),
+            Ok(*reply)
+        );
+    }
+}
+
+/// A legacy input is signed again on each request. Its reservation, 112 bytes, bounds what
+/// a compressed public key and a DER signature add, so a payment of a PQ coin and a legacy
+/// coin fits within the bound, and the device never signs a reply it then refuses.
+#[test]
+fn reserves_an_upper_bound_for_legacy_signatures() {
+    let (request, reply) = legacy_and_pq_signed();
+    let bound = request.envelope.len() + 7814 + 112;
+    assert!(reply.len() <= bound, "{} > {bound}", reply.len());
+    let review = |capacity| request.clone().review(&wallet(), capacity).map(|_| ());
+    assert_eq!(review(bound), Ok(()));
+    assert_eq!(review(bound - 1), Err(Error::Capacity));
+}

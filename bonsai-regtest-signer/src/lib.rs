@@ -24,7 +24,7 @@ use protocol::{
     value::ZatBalance,
 };
 use serde::{Deserialize, Serialize};
-use transparent::{address::TransparentAddress, bundle::EffectsOnly};
+use transparent::{address::TransparentAddress, bundle::EffectsOnly, pq::ParameterSet};
 use wallet_pczt::v3::{BonsaiSigningError, LegacySigningError, Pczt};
 use zcash_script::{
     interpreter::CallbackTransactionSignatureChecker, script::Code, signature::HashType,
@@ -149,22 +149,22 @@ impl Request {
             return Err(Error::Key);
         }
         // Common's PQ signer skips an input that already has a bare signature or a final
-        // script, so only the others need reply space. A bare Bonsai signature is 7,812
-        // bytes plus its postcard length. Legacy inputs are signed again, and each entry
-        // holds a compressed public key, a DER signature and their length prefixes.
-        let unsigned_pq_inputs = pq
+        // script, so only the others need reply space: exactly what their signatures add
+        // to the reply's encoding. Legacy inputs are signed again, and each entry holds a
+        // compressed public key, a DER signature and their length prefixes.
+        let pq_signatures = pq
             .inputs()
             .iter()
             .filter(|input| input.signature().is_none() && input.script_sig().is_none())
-            .count();
-        let reply_bound = unsigned_pq_inputs
-            .checked_mul(7816)
-            .and_then(|n| {
-                self.legacy_keys
-                    .len()
-                    .checked_mul(112)
-                    .and_then(|m| n.checked_add(m))
+            .try_fold(0usize, |n, input| {
+                n.checked_add(signature_reply_bytes(input.coin().parameters()))
             })
+            .ok_or(Error::Capacity)?;
+        let reply_bound = self
+            .legacy_keys
+            .len()
+            .checked_mul(112)
+            .and_then(|n| n.checked_add(pq_signatures))
             .and_then(|n| n.checked_add(self.envelope.len()))
             .ok_or(Error::Capacity)?;
         if reply_bound > transport_capacity {
@@ -319,6 +319,20 @@ impl Reviewed {
         }
         Ok(reply)
     }
+}
+
+/// What a bare signature under `parameters` adds to its PQ input in the reply. The PCZT's
+/// wire input holds the signature as an optional byte string, so this is the postcard
+/// size of `Some(signature)` less that of `None`.
+fn signature_reply_bytes(parameters: ParameterSet) -> usize {
+    let size = |signature: &Option<Vec<u8>>| {
+        postcard::serialize_with_flavor::<_, postcard::ser_flavors::Size, _>(
+            signature,
+            Default::default(),
+        )
+        .expect("a byte string always encodes")
+    };
+    size(&Some(alloc::vec![0; parameters.signature_bytes()])) - size(&None)
 }
 
 /// The effects of a transaction: what its signature digests commit to.
