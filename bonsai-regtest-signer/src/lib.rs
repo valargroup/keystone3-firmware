@@ -428,14 +428,13 @@ fn verify_existing_pq_spends(pczt: &Pczt) -> Result<(), Error> {
         pq.extract_effects(),
     )
     .map_err(|_| Error::Envelope)?;
-    let digests = V7SignatureHashes::new(&effects).map_err(|_| Error::Envelope)?;
-    let coins = pq.coins();
+    let digests = V7SignatureHashes::new(&effects, &pq.coins()).map_err(|_| Error::Envelope)?;
     for (index, input) in pq.inputs().iter().enumerate() {
         if !carries(input) {
             continue;
         }
         let digest = *digests
-            .pq_signature_hash(index, &coins)
+            .pq_signature_hash(index)
             .map_err(|_| Error::Envelope)?
             .as_ref();
         let mut finalized = section::Bundle::parse(alloc::vec![input.clone()], Vec::new())
