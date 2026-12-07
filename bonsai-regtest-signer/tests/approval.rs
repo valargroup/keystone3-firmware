@@ -223,3 +223,60 @@ fn refuses_a_payment_into_ironwood() {
         Err(Error::Output)
     );
 }
+
+/// Bonsai sign calls on this thread so far.
+#[cfg(feature = "review-count")]
+fn sign_calls() -> usize {
+    keystone_bonsai_regtest_signer::REVIEW_SIGN_CALLS.get()
+}
+
+/// Bytes that one Bonsai signature adds to a PCZT input: postcard writes `Some` over `None`
+/// with the same tag byte, then the length as a LEB128 varint and the 7,812 signature bytes.
+fn signature_entry_bytes() -> usize {
+    const SIGNATURE_BYTES: usize = 7812;
+    let mut length = SIGNATURE_BYTES;
+    let mut prefix = 1;
+    while length >= 0x80 {
+        length >>= 7;
+        prefix += 1;
+    }
+    prefix + SIGNATURE_BYTES
+}
+
+/// device-testing-32 (zips#45 device-5): a refused review makes no Bonsai sign call, each
+/// approval makes one per unsigned input, two approvals return identical bytes, and a capacity
+/// one byte short of what the request needs fails before the review starts.
+#[cfg(feature = "review-count")]
+#[test]
+fn approval_counts_sign_calls_and_capacity_comes_first() {
+    let seed = seed();
+    // The request needs room for what it receives and for the reply, one signature longer.
+    let needed = (REQUEST.len() + FUNDING.len()).max(REQUEST.len() + signature_entry_bytes());
+    let before = sign_calls();
+    assert_eq!(
+        payment().authorize(&seed, &network(), TARGET, needed - 1, |_| panic!(
+            "the review started without room for the reply"
+        )),
+        Err(Error::Capacity)
+    );
+    let mut replies = Vec::new();
+    let mut approvals = 0;
+    for approve in [false, true, false, true] {
+        let result = payment().authorize(&seed, &network(), TARGET, 1 << 20, |_| {
+            assert_eq!(
+                sign_calls() - before,
+                approvals,
+                "a sign call came before approval"
+            );
+            approve
+        });
+        if approve {
+            approvals += 1;
+            replies.push(result.unwrap());
+        } else {
+            assert_eq!(result, Err(Error::Declined));
+        }
+        assert_eq!(sign_calls() - before, approvals);
+    }
+    assert_eq!(replies[0], replies[1]);
+}

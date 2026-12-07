@@ -2,6 +2,14 @@
 #![no_std]
 extern crate alloc;
 
+#[cfg(feature = "review-count")]
+extern crate std;
+#[cfg(feature = "review-count")]
+std::thread_local! {
+    /// Bonsai sign calls on this thread, for tests that count them (device-testing-32).
+    pub static REVIEW_SIGN_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 use address::{
     ToAddress, ZcashAddress,
     unified::{PqReceiver, PqScheme, pq_lookup},
@@ -242,6 +250,8 @@ impl Request<'_> {
             message.push(u8::try_from(context.len()).map_err(|_| Error::Signing)?);
             message.extend_from_slice(context);
             message.extend_from_slice(request.digest());
+            #[cfg(feature = "review-count")]
+            REVIEW_SIGN_CALLS.set(REVIEW_SIGN_CALLS.get() + 1);
             Ok(Some(key.sign(&message).to_vec()))
         })
         .map_err(|_| Error::Signing)?;

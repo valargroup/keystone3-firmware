@@ -4,6 +4,10 @@ publish = false
 version = "0.1.0"
 edition = "2024"
 [workspace]
+[features]
+# Counts Bonsai sign calls on each thread, for the tests that count them.
+review-count = []
+
 [dependencies]
 wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "390da058c9f4648c8668f18705f798d994c936d5", default-features = false, features = ["v3"] }
 app_zcash_bonsai = { path = "../rust/apps/zcash_bonsai" }
