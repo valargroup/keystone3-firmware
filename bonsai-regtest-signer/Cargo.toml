@@ -25,7 +25,7 @@ secp256k1 = { version = "0.33", default-features = false, features = ["alloc"] }
 orchard = { package = "zakura-orchard", version = "=7.0.0-alpha.2", default-features = false }
 rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
 # The firmware's UR encoder and `zcash-pczt` type, at the versions of `rust/Cargo.toml`. The
-# `std` features replace `thiserror-core`, which needs a nightly compiler.
+# `std` features let their `thiserror-core` build on a stable compiler.
 ur = { package = "keystone-ur", version = "=0.1.1", default-features = false }
 ur-parse-lib = { version = "=1.0.8", default-features = false, features = ["std"] }
 ur-registry = { version = "=1.0.9", default-features = false, features = ["std"] }
