@@ -155,14 +155,14 @@ impl Request {
         if reply_bound > transport_capacity {
             return Err(Error::Capacity);
         }
-        // The review lists only transparent outputs, so a payment that moves Ironwood value
-        // is refused.
-        if pczt.spends_ironwood_notes().map_err(|_| Error::Envelope)?
-            || !pczt
-                .ironwood_outputs()
-                .map_err(|_| Error::Envelope)?
-                .is_empty()
-        {
+        // The review lists only transparent outputs. The fee counts the value balance that
+        // an Ironwood bundle declares, and nothing here checks that balance against the
+        // bundle's actions, so a request with any Ironwood bundle is refused. A parsed
+        // bundle has at least one action, so only a request without one has no action 0.
+        if !matches!(
+            pczt.ironwood_sighash(0),
+            Err(wallet_pczt::v3::Error::InvalidIndex)
+        ) {
             return Err(Error::Output);
         }
         let mut outputs = Vec::new();

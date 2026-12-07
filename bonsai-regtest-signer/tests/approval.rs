@@ -9,7 +9,7 @@ use orchard::{
 use primitives::transaction::{
     Authorized, Transaction, TransactionData, TxVersion,
     builder::{BuildConfig, Builder, BundlePadding},
-    fees::zip317,
+    fees::{fixed, zip317},
 };
 use protocol::{
     consensus::{BlockHeight, BranchId, NetworkType},
@@ -336,4 +336,82 @@ fn refuses_a_payment_into_ironwood() {
         ..payment()
     };
     assert_eq!(sign(&payment, 1 << 20), Err(Error::Output));
+}
+
+/// The fee counts the value balance that an Ironwood bundle declares, and nothing checks
+/// that balance against the bundle's actions before the transaction is mined. A request
+/// whose Ironwood actions hold no value but whose bundle declares 1,000,000 zatoshis paid
+/// into Ironwood shows a fee 1,000,000 zatoshis below what the transparent coins leave, so
+/// the device refuses every Ironwood bundle.
+#[test]
+fn refuses_any_ironwood_bundle() {
+    let shielded = 1_000_000;
+    let recipient = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap())
+        .address(Diversifier::from_bytes([0; 11]), Scope::External);
+    let mut builder = builder(Some(Anchor::empty_tree()));
+    let value = spend_fixture_coin(&mut builder);
+    let fee = Zatoshis::const_from_u64(53_000 + shielded);
+    builder
+        .add_transparent_pq_output::<Infallible>(
+            ParameterSet::Bonsai,
+            &receiver(2).commitment,
+            (value - fee).unwrap(),
+        )
+        .unwrap();
+    builder
+        .add_ironwood_output::<Infallible>(None, recipient, Zatoshis::ZERO, MemoBytes::empty())
+        .unwrap();
+    let parts = builder
+        .build_for_pczt(UnwrapErr(SysRng), &fixed::FeeRule::non_standard(fee))
+        .unwrap()
+        .pczt_parts;
+    let honest = Pczt::from_parts(parts, TARGET).unwrap().serialize();
+    // The bundle is the envelope's last field. Its value sum precedes its anchor, its note
+    // version, and the proof and binding key that a request doesn't carry yet.
+    let anchor = honest.len() - 36;
+    assert_eq!(honest[anchor - 2..anchor], [0, 0]);
+    assert_eq!(honest[anchor], 1);
+    assert_eq!(
+        honest[anchor + 1..anchor + 33],
+        Anchor::empty_tree().to_bytes()
+    );
+    assert_eq!(honest[anchor + 34..], [0, 0]);
+    let forged = [
+        &honest[..anchor - 2],
+        &postcard::to_allocvec(&(shielded, true)).unwrap(),
+        &honest[anchor..],
+    ]
+    .concat();
+    let shown = Pczt::parse(&forged, &network(), TARGET).unwrap();
+    assert_eq!(shown.fee().unwrap().into_u64(), 53_000);
+    assert!(shown.ironwood_outputs().unwrap().is_empty());
+    // The device takes a missing action 0 for a missing bundle, because parsing refuses a
+    // bundle without actions. The bundle starts with the one byte at which the envelope,
+    // cut and closed without a bundle, still parses.
+    let start = (0..anchor)
+        .filter(|&at| {
+            honest[at] == 1
+                && Pczt::parse(&[&honest[..at], &[0]].concat(), &network(), TARGET).is_ok()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(start.len(), 1);
+    let empty = [&honest[..start[0]], &[1, 0], &honest[anchor - 3..]].concat();
+    assert!(matches!(
+        Pczt::parse(&empty, &network(), TARGET),
+        Err(wallet_pczt::v3::Error::InvalidIronwood)
+    ));
+    for (envelope, refusal) in [
+        (forged, Error::Output),
+        (honest, Error::Output),
+        (empty, Error::Envelope),
+    ] {
+        let payment = Request {
+            envelope,
+            ..payment()
+        };
+        assert_eq!(
+            sign(&payment, 1 << 20).map(|reply| reply.len()),
+            Err(refusal)
+        );
+    }
 }
