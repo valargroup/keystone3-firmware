@@ -37,7 +37,7 @@ fn main() {
         pq_keys: vec![1],
         change: Some(Change {
             pq_output: 0,
-            key_index: 2,
+            key_index: 1,
         }),
     };
     let reviewed = payment

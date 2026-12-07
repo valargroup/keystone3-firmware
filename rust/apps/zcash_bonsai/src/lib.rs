@@ -4,7 +4,7 @@
 
 extern crate alloc;
 use alloc::string::String;
-use bonsai::{KeyMode, SigningKey};
+use bonsai::{params::N, KeyMode, SigningKey};
 use sha2::{Digest, Sha256};
 use zcash_address::unified::{pq_lookup, PqReceiver, PqScheme};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
@@ -41,10 +41,11 @@ pub fn provision(
     ))
 }
 
-/// Derives the private key the device signs with, at the software wallet's provisional
-/// registered ZIP 32 path `coin_type' / account' / index'`. The tag on the index binds
-/// derivation version 1, the Bonsai scheme, the regular profile and the network, which
-/// separates Testnet from Regtest.
+/// Derives the private key the device signs with, as the software wallet's provisional
+/// derivation does: ZIP 32 registered key derivation at `zip' / coin_type' / account' /
+/// index'[scheme, profile]`. The network enters only through the coin type, so Testnet and
+/// Regtest share keys. The first 60 bytes of the result are the Bonsai secret, then its
+/// public seed.
 pub fn derive_regular_key(
     seed: &[u8],
     network: NetworkType,
@@ -54,40 +55,21 @@ pub fn derive_regular_key(
     if account >= (1 << 31) || index >= (1 << 31) - 1 {
         return Err(DerivationError::Origin);
     }
-    let tag = [
-        1,
-        1,
-        0,
-        match network {
-            NetworkType::Main => 0,
-            NetworkType::Test => 1,
-            NetworkType::Regtest => 2,
-        },
-    ];
     let path = [
         PathElement::new(ChildIndex::hardened(network.coin_type()), &[]),
         PathElement::new(ChildIndex::hardened(account), &[]),
-        PathElement::new(ChildIndex::hardened(index), &tag),
+        // The Bonsai scheme and the regular profile.
+        PathElement::new(ChildIndex::hardened(index), &[1, 0]),
     ];
     let material = Zeroizing::new(
-        registered::cryptovalue_from_subpath(
-            b"Zakura PQ transparent keys PROVISIONAL",
-            seed,
-            0xffff,
-            &path,
-        )
-        .map_err(|_| DerivationError::Seed)?,
+        registered::cryptovalue_from_subpath(b"Zcash PQ transparent keys", seed, 0xfffe, &path)
+            .map_err(|_| DerivationError::Seed)?,
     );
-    let part = |i: usize| {
-        material[i * 20..(i + 1) * 20]
-            .try_into()
-            .expect("fixed-size ZIP 32 material")
-    };
-    Ok(SigningKey::from_seeds(
+    let (secret, public_seed) = material[..3 * N].split_at(2 * N);
+    Ok(SigningKey::from_seed(
         KeyMode::Regular,
-        part(0),
-        part(1),
-        part(2),
+        secret.try_into().expect("the first 2 * N bytes"),
+        public_seed.try_into().expect("the next N bytes"),
     ))
 }
 
