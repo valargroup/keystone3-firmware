@@ -280,3 +280,253 @@ fn approval_counts_sign_calls_and_capacity_comes_first() {
     }
     assert_eq!(replies[0], replies[1]);
 }
+
+/// A Regtest payment that spends one device coin for each index in `indices`, all paid by one
+/// new funding transaction, to the fixture recipient with change to key 2.
+struct Funded {
+    envelope: Vec<u8>,
+    funding: Transaction,
+    raw: Vec<u8>,
+    indices: Vec<u32>,
+}
+
+impl Funded {
+    fn new(indices: &[u32]) -> Self {
+        use primitives::transaction::{Authorized, TransactionData, TxVersion};
+        use protocol::value::Zatoshis;
+        use transparent::{
+            address::TransparentAddress,
+            bundle::{self, TxOut},
+            pq::ParameterSet,
+        };
+
+        let rule = zip317::FeeRule::standard();
+        let builder = || {
+            Builder::<_, ()>::new(
+                network(),
+                TARGET,
+                BuildConfig::Standard {
+                    sapling_anchor: None,
+                    orchard_anchor: None,
+                    ironwood_anchor: None,
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            )
+        };
+        let envelope = |builder: Builder<LocalNetwork, ()>| {
+            let parts = builder
+                .build_for_pczt(UnwrapErr(SysRng), &rule)
+                .unwrap()
+                .pczt_parts;
+            Pczt::from_parts(parts, TARGET).unwrap()
+        };
+        let key = secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap();
+        let public = secp256k1::PublicKey::from_secret_key(&key);
+        let wallet = TransparentAddress::from_pubkey(&public);
+        let amount = Zatoshis::const_from_u64;
+        // A coin of the wallet's legacy key, in a transaction with no inputs.
+        let coin = TransactionData::<Authorized>::from_parts(
+            TxVersion::V5,
+            BranchId::Nu5,
+            0,
+            0.into(),
+            Some(bundle::Bundle {
+                vin: vec![],
+                vout: vec![TxOut::new(amount(5_000_000), wallet.script().into())],
+                authorization: bundle::Authorized,
+            }),
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .unwrap();
+        let owned: Vec<_> = indices
+            .iter()
+            .map(|&i| app_zcash_bonsai::provision(&seed(), 0, i).unwrap())
+            .collect();
+        let paying = |each: u64| {
+            let mut b = builder();
+            b.add_transparent_p2pkh_input(
+                public,
+                OutPoint::new(*coin.txid().as_ref(), 0),
+                coin.transparent_bundle().unwrap().vout[0].clone(),
+            )
+            .unwrap();
+            b.add_transparent_output(&wallet, amount(1_000_000))
+                .unwrap();
+            for receiver in &owned {
+                b.add_transparent_pq_output::<Infallible>(
+                    ParameterSet::Bonsai,
+                    &receiver.commitment,
+                    amount(each),
+                )
+                .unwrap();
+            }
+            b
+        };
+        let fee = paying(1).get_fee(&rule).unwrap().into_u64();
+        let each = (4_000_000 - fee) / indices.len() as u64;
+        let mut funding = envelope(paying(each));
+        funding
+            .sign_legacy(0, &key, core::slice::from_ref(&coin))
+            .unwrap();
+        let funding = funding.finalize().unwrap().extract(&[coin]).unwrap();
+        let change = app_zcash_bonsai::provision(&seed(), 0, 2).unwrap();
+        let spending = |change_value| {
+            let mut b = builder();
+            for (j, receiver) in owned.iter().enumerate() {
+                b.add_transparent_pq_input_external::<Infallible>(
+                    &receiver.public_key,
+                    OutPoint::new(*funding.txid().as_ref(), 1 + j as u32),
+                    funding.pq_parts().unwrap().outputs()[j],
+                )
+                .unwrap();
+            }
+            b.add_transparent_output(&wallet, amount(100_000)).unwrap();
+            b.add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &change.commitment,
+                amount(change_value),
+            )
+            .unwrap();
+            b
+        };
+        let fee = spending(1).get_fee(&rule).unwrap().into_u64();
+        let total = each * indices.len() as u64;
+        let envelope = envelope(spending(total - 100_000 - fee)).serialize();
+        let mut raw = Vec::new();
+        funding.write(&mut raw).unwrap();
+        Self {
+            envelope,
+            funding,
+            raw,
+            indices: indices.to_vec(),
+        }
+    }
+
+    fn authorize(
+        &self,
+        envelope: &[u8],
+        capacity: usize,
+        approve: impl FnOnce(&keystone_bonsai_regtest_signer::Review) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let funds = [self.raw.as_slice()];
+        Request {
+            envelope,
+            funding_transactions: &funds,
+            pq_keys: &self.indices,
+            ..payment()
+        }
+        .authorize(&seed(), &network(), TARGET, capacity, approve)
+    }
+
+    /// `envelope` with the signatures of `signed` copied into the inputs that `mask` selects.
+    fn partly_signed(&self, signed: &[u8], mask: u32) -> Vec<u8> {
+        let signed = Pczt::parse(signed, &network(), TARGET).unwrap();
+        let mut partial = Pczt::parse(&self.envelope, &network(), TARGET).unwrap();
+        partial
+            .sign_bonsai(core::slice::from_ref(&self.funding), |request| {
+                let input = request.pq_input();
+                let signature = signed.pq_transparent().inputs()[input].signature().unwrap();
+                Ok::<_, Infallible>((mask & (1 << input) != 0).then(|| signature.to_vec()))
+            })
+            .unwrap();
+        partial.serialize()
+    }
+}
+
+/// device-testing-33 (zips#45 device-5): for a two-input request with neither, the first, the
+/// second or both inputs already signed, the signer makes 2, 1, 1 and 0 sign calls and returns
+/// the same reply bytes. Both a request with two keys and one with two coins of one key.
+#[cfg(feature = "review-count")]
+#[test]
+fn partly_signed_requests_sign_only_the_rest_and_return_the_same_reply() {
+    for indices in [[1, 3], [1, 1]] {
+        let funded = Funded::new(&indices);
+        let full = funded
+            .authorize(&funded.envelope, 1 << 20, |_| true)
+            .unwrap();
+        for mask in 0..4u32 {
+            let request = funded.partly_signed(&full, mask);
+            let before = sign_calls();
+            let reply = funded.authorize(&request, 1 << 20, |_| true).unwrap();
+            assert_eq!(
+                sign_calls() - before,
+                2 - mask.count_ones() as usize,
+                "keys {indices:?}, signed inputs {mask:02b}"
+            );
+            assert!(reply == full, "keys {indices:?}, signed inputs {mask:02b}");
+        }
+    }
+}
+
+/// device-testing-34 (zips#45 device-5): for 1, 2 and 3 unsigned inputs, the signer accepts a
+/// request when the capacity equals the exact reply size and refuses it at one byte less. The
+/// reply size comes from the postcard encoding, not from the signer's bound.
+#[test]
+fn the_capacity_check_accepts_the_exact_reply_size() {
+    let mut failures = Vec::new();
+    for indices in [&[1][..], &[1, 3], &[1, 3, 5]] {
+        let funded = Funded::new(indices);
+        let reply = funded.envelope.len() + indices.len() * signature_entry_bytes();
+        let exact = reply.max(funded.envelope.len() + funded.raw.len());
+        assert_eq!(
+            funded.authorize(&funded.envelope, exact - 1, |_| panic!(
+                "the review started without room for the reply"
+            )),
+            Err(Error::Capacity)
+        );
+        // Paired control: with room to spare, the reply has the computed size.
+        let signed = funded
+            .authorize(&funded.envelope, 1 << 20, |_| true)
+            .unwrap();
+        assert_eq!(signed.len(), reply, "{} inputs", indices.len());
+        match funded.authorize(&funded.envelope, exact, |_| true) {
+            Ok(at_exact) => assert!(at_exact == signed, "{} inputs", indices.len()),
+            Err(error) => failures.push(format!(
+                "{} unsigned inputs: refused at the exact size {exact} with {error:?}",
+                indices.len()
+            )),
+        }
+    }
+    assert!(failures.is_empty(), "device-testing-34: {failures:#?}");
+}
+
+/// device-testing-35 (zips#45 device-5): a request whose inputs are all signed, or all
+/// finalized, needs only the room it takes to receive. The signer accepts it at the request
+/// plus funding bytes with no sign call and returns it unchanged, and refuses it at one byte
+/// less.
+#[cfg(feature = "review-count")]
+#[test]
+fn signed_and_finalized_requests_need_only_their_own_size() {
+    let signed = payment()
+        .authorize(&seed(), &network(), TARGET, 1 << 20, |_| true)
+        .unwrap();
+    let finalized = Pczt::parse(REQUEST, &network(), TARGET)
+        .unwrap()
+        .combine(Pczt::parse(&signed, &network(), TARGET).unwrap())
+        .unwrap()
+        .finalize()
+        .unwrap()
+        .serialize();
+    for (name, retry) in [("signed", signed), ("finalized", finalized)] {
+        let request = Request {
+            envelope: &retry,
+            ..payment()
+        };
+        let received = retry.len() + FUNDING.len();
+        assert_eq!(
+            request.authorize(&seed(), &network(), TARGET, received - 1, |_| panic!(
+                "the review started without room for the request"
+            )),
+            Err(Error::Capacity),
+            "{name}"
+        );
+        let before = sign_calls();
+        let reply = request.authorize(&seed(), &network(), TARGET, received, |_| true);
+        assert_eq!(reply.map(|reply| reply == retry), Ok(true), "{name}");
+        assert_eq!(sign_calls(), before, "{name}");
+    }
+}
