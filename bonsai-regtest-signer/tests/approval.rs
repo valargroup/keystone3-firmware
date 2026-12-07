@@ -598,11 +598,13 @@ fn existing_signatures_and_final_scripts_are_verified() {
     assert!(failures.is_empty(), "device-testing-36: {failures:#?}");
 }
 
-/// device-testing-41: the signed reply on its way back to the wallet as QR codes. These tests
-/// build with the `review-qr` feature.
+/// device-testing-40 and 41: the signed reply on its way back to the wallet as QR codes. These
+/// tests build with the `review-qr` feature, and device-testing-40 runs `qrencode` and
+/// `ZXingReader`.
 #[cfg(feature = "review-qr")]
 mod qr_transport {
     use super::*;
+    use std::{path::Path, process::Command};
     use ur_parse_lib::keystone_ur_encoder::probe_encode;
     use ur_registry::{traits::RegistryItem, zcash::zcash_pczt::ZcashPczt};
 
@@ -661,6 +663,115 @@ mod qr_transport {
                 .to_uppercase()
         };
         (count, next)
+    }
+
+    /// Renders `frame` as a level-M QR code with qrencode and returns the text that ZXingReader
+    /// reads from the image.
+    fn through_qr(frame: &str, image: &Path) -> Result<String, String> {
+        let render = Command::new("qrencode")
+            .args(["-l", "M", "-s", "4", "-o"])
+            .arg(image)
+            .arg(frame)
+            .status()
+            .map_err(|error| format!("qrencode: {error}"))?;
+        if !render.success() {
+            return Err(format!("qrencode: {render}"));
+        }
+        let scan = Command::new("ZXingReader")
+            .args(["-formats", "QRCode", "-bytes"])
+            .arg(image)
+            .output()
+            .map_err(|error| format!("ZXingReader: {error}"))?;
+        if !scan.status.success() {
+            return Err(format!("ZXingReader: {}", scan.status));
+        }
+        String::from_utf8(scan.stdout).map_err(|_| "ZXingReader: the text is not UTF-8".into())
+    }
+
+    /// Sends `reply` through QR codes on the schedule of device-testing-40 and returns the
+    /// fragment count, the frames lost and the repair frames used.
+    fn round_trip(
+        reply: &[u8],
+        fragment: usize,
+        image: &Path,
+    ) -> Result<(usize, usize, usize), String> {
+        let (count, mut next) = reply_frames(reply, fragment);
+        let mut shown = || {
+            let frame = next();
+            let read = through_qr(&frame, image)?;
+            if read != frame {
+                return Err(format!("the reader returned {read:?} for {frame:?}"));
+            }
+            // A UR receiver reads the text in lower case (BC-UR, "Case Sensitivity").
+            Ok(read.to_lowercase())
+        };
+        let first = (0..count).map(|_| shown()).collect::<Result<Vec<_>, _>>()?;
+        let mut decoder = ur::Decoder::default();
+        let mut lost = 0;
+        for (i, frame) in first.iter().enumerate().rev() {
+            if i % 3 == 0 {
+                lost += 1;
+                continue;
+            }
+            for _ in 0..2 {
+                decoder.receive(frame).map_err(|error| error.to_string())?;
+            }
+        }
+        if decoder.complete() {
+            return Err(format!("complete without {lost} of {count} fragments"));
+        }
+        // The bound only ends a decoder that never completes.
+        let mut repairs = 0;
+        while !decoder.complete() && repairs < 10 * count {
+            decoder
+                .receive(&shown()?)
+                .map_err(|error| error.to_string())?;
+            repairs += 1;
+        }
+        let message = decoder
+            .message()
+            .map_err(|error| error.to_string())?
+            .ok_or(format!("incomplete after {repairs} repair frames"))?;
+        let recovered = ZcashPczt::try_from(message)
+            .map_err(|error| error.to_string())?
+            .get_data();
+        if recovered != reply {
+            return Err(format!(
+                "recovered {} bytes that differ from the reply",
+                recovered.len()
+            ));
+        }
+        Ok((count, lost, repairs))
+    }
+
+    /// device-testing-40 (HE-T11): Keystone's UR encoder splits each signed reply of 1, 2, 3, 8
+    /// and 9 inputs into fragments of at most 180 and of at most 200 bytes. Each frame goes
+    /// through a level-M QR code. The receiver loses every third of the first frames and gets
+    /// the others in reverse order, each twice, which leaves the reply incomplete. Later frames
+    /// of the same encoder then complete it, and the recovered PCZT equals the reply byte for
+    /// byte.
+    #[test]
+    fn signed_replies_survive_lost_reordered_and_repeated_frames() {
+        let image = std::env::temp_dir().join(format!("bonsai-qr-{}.png", std::process::id()));
+        let mut failures = Vec::new();
+        for keys in INPUT_KEYS {
+            let funded = Funded::new(keys);
+            let reply = funded
+                .authorize(&funded.envelope, 1 << 20, |_| true)
+                .unwrap();
+            for fragment in FRAGMENT_LENGTHS {
+                let case = format!("{} inputs, {fragment}-byte fragments", keys.len());
+                match round_trip(&reply, fragment, &image) {
+                    Ok((count, lost, repairs)) => println!(
+                        "{case}: reply {} bytes, {count} frames, {lost} lost, {repairs} repair frames",
+                        reply.len()
+                    ),
+                    Err(error) => failures.push(format!("{case}: {error}")),
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&image);
+        assert!(failures.is_empty(), "device-testing-40: {failures:#?}");
     }
 
     /// device-testing-41 (HE-T11, FOOT-019): for 1, 2, 3, 8 and 9 inputs the reply size, the

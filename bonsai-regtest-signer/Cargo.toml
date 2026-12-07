@@ -7,7 +7,8 @@ edition = "2024"
 [features]
 # Counts Bonsai sign calls on each thread, for the tests that count them.
 review-count = []
-# Builds the reply transport tests (device-testing-41).
+# Builds the reply transport tests (device-testing-40 and 41). device-testing-40 runs
+# `qrencode` and `ZXingReader`.
 review-qr = []
 
 [dependencies]
