@@ -530,3 +530,66 @@ fn signed_and_finalized_requests_need_only_their_own_size() {
         assert_eq!(sign_calls(), before, "{name}");
     }
 }
+
+/// Flips one bit of the first copy of `part` inside `bytes`.
+fn flip_inside(bytes: &[u8], part: &[u8]) -> Vec<u8> {
+    let at = bytes
+        .windows(part.len())
+        .position(|window| window == part)
+        .expect("the part lies in the bytes");
+    let mut changed = bytes.to_vec();
+    changed[at + part.len() / 2] ^= 1;
+    changed
+}
+
+/// device-testing-36 (zips#45 transaction-7): before it signs, the signer verifies every Bonsai
+/// signature already in the PCZT and every finalized `script_sig`, and refuses the request when
+/// one fails. Each altered request still parses, and the reference extraction rejects it.
+#[test]
+fn existing_signatures_and_final_scripts_are_verified() {
+    let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
+    let signed = payment()
+        .authorize(&seed(), &network(), TARGET, 1 << 20, |_| true)
+        .unwrap();
+    let signature = Pczt::parse(&signed, &network(), TARGET)
+        .unwrap()
+        .pq_transparent()
+        .inputs()[0]
+        .signature()
+        .unwrap()
+        .to_vec();
+    let finalized = Pczt::parse(REQUEST, &network(), TARGET)
+        .unwrap()
+        .combine(Pczt::parse(&signed, &network(), TARGET).unwrap())
+        .unwrap()
+        .finalize()
+        .unwrap()
+        .serialize();
+    let mut failures = Vec::new();
+    for (name, altered) in [
+        ("a bad signature", flip_inside(&signed, &signature)),
+        ("a bad final script", flip_inside(&finalized, &signature)),
+    ] {
+        let parsed = Pczt::parse(&altered, &network(), TARGET).expect("the altered request parses");
+        let rejected = Pczt::parse(REQUEST, &network(), TARGET)
+            .unwrap()
+            .combine(parsed)
+            .and_then(Pczt::finalize)
+            .and_then(|pczt| pczt.extract(core::slice::from_ref(&funding)));
+        assert!(
+            rejected.is_err(),
+            "{name}: the reference extraction accepts it"
+        );
+        let request = Request {
+            envelope: &altered,
+            ..payment()
+        };
+        if let Ok(reply) = request.authorize(&seed(), &network(), TARGET, 1 << 20, |_| true) {
+            failures.push(format!(
+                "{name}: the signer returned a {}-byte reply",
+                reply.len()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "device-testing-36: {failures:#?}");
+}
