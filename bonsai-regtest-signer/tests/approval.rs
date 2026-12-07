@@ -823,3 +823,53 @@ fn reserves_an_upper_bound_for_legacy_signatures() {
     assert_eq!(review(bound), Ok(()));
     assert_eq!(review(bound - 1), Err(Error::Capacity));
 }
+
+/// The firmware's keys, counting the signatures they make.
+#[derive(Default)]
+struct CountingKeys {
+    signatures: usize,
+}
+impl LegacyKeys for CountingKeys {
+    fn public_key(&mut self, path: &str) -> Option<[u8; 33]> {
+        HostKeys.public_key(path)
+    }
+    fn sign(&mut self, path: &str, digest: [u8; 32]) -> Option<Vec<u8>> {
+        self.signatures += 1;
+        HostKeys.sign(path, digest)
+    }
+}
+
+/// Common's PQ signer checks that an input's coin is single-key, and the device checks the
+/// input's key, only on reaching that input, after the inputs before it were signed. The
+/// device checks every input that waits for a signature first. A coin that no key signs
+/// is refused at review, at either position. A key that does not match its input, at
+/// either position, or that the device cannot derive, is refused before the device signs
+/// any input, legacy or PQ.
+#[test]
+fn checks_every_input_before_the_first_signature() {
+    let request = payment_spending(2, false);
+    for index in 0..2 {
+        let request = Request {
+            envelope: spend_op_true(&request.envelope, index, None),
+            ..request.clone()
+        };
+        assert_eq!(
+            request.review(&wallet(), 1 << 20).map(|_| ()),
+            Err(Error::Key)
+        );
+    }
+    let with_legacy = payment_spending(2, true);
+    for pq_keys in [vec![1, 3], vec![3, 1], vec![1, u32::MAX]] {
+        let request = Request {
+            pq_keys,
+            ..with_legacy.clone()
+        };
+        let mut keys = CountingKeys::default();
+        let signed = Request::decode(&request.encode())
+            .unwrap()
+            .review(&wallet(), 1 << 20)
+            .unwrap()
+            .sign(&seed(), &mut keys);
+        assert_eq!((signed, keys.signatures), (Err(Error::Key), 0));
+    }
+}

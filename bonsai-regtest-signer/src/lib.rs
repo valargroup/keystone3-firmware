@@ -131,8 +131,9 @@ impl Request {
 
     /// Checks the request against the device's wallet and computes what the screen shows,
     /// without the seed. `wallet` is the fingerprint of the device's seed. It verifies
-    /// each PQ signature and final script that the request already carries. Ownership of
-    /// the inputs and the change is checked when signing. The device doesn't check the
+    /// each PQ signature and final script that the request already carries, and refuses a
+    /// PQ input that waits for a signature unless its coin commits to a single key.
+    /// Ownership of the inputs and the change is checked when signing. The device doesn't check the
     /// spent coins: a signature over a misstated coin doesn't verify (see
     /// [`Pczt::sign_bonsai_without_funding`]).
     pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
@@ -183,6 +184,16 @@ impl Request {
         // Common's PQ signer skips an input that already carries a signature or a final
         // script, so they are verified before any input is signed.
         verify_existing_pq_spends(&pczt)?;
+        // Common's PQ signer checks that a coin is single-key only on reaching its input,
+        // after it signed the inputs before it, so each input that waits for a signature
+        // is checked first.
+        if pq.inputs().iter().any(|input| {
+            input.signature().is_none()
+                && input.script_sig().is_none()
+                && single_key(input).is_none()
+        }) {
+            return Err(Error::Key);
+        }
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
             let address = match TransparentAddress::from_script_pubkey(out.script_pubkey())
@@ -250,7 +261,8 @@ impl Reviewed {
 
     /// Signs the approved payment once the seed is unlocked, and returns the signed
     /// request. Refuses, without signing anything, unless the seed is the one the wallet
-    /// named and owns the change. Each input is checked against its key as it is signed.
+    /// named, owns the change, and holds the key of each PQ input that waits for a
+    /// signature. Each legacy input is checked against its key as it is signed.
     pub fn sign(mut self, seed: &[u8], legacy: &mut impl LegacyKeys) -> Result<Vec<u8>, Error> {
         if SeedFingerprint::from_seed(seed).map(|f| f.to_bytes()) != Some(self.seed_fingerprint) {
             return Err(Error::Wallet);
@@ -265,6 +277,29 @@ impl Reviewed {
                     .commitment()
             {
                 return Err(Error::Change);
+            }
+        }
+        // Common's PQ signer asks for one input's signature at a time, so a key that did not
+        // match a later input would show only after the inputs before it were signed. The
+        // device derives each key once and checks every input that waits for a signature
+        // first.
+        let mut keys = Vec::new();
+        let pq = self.pczt.pq_transparent();
+        for (input, &index) in pq.inputs().iter().zip(&self.pq_keys) {
+            if input.signature().is_some() || input.script_sig().is_some() {
+                continue;
+            }
+            let at = match keys.iter().position(|(derived, _)| *derived == index) {
+                Some(at) => at,
+                None => {
+                    let key = derive_regular_key(seed, network, self.account, index)
+                        .map_err(|_| Error::Key)?;
+                    keys.push((index, key));
+                    keys.len() - 1
+                }
+            };
+            if single_key(input) != Some(&keys[at].1.public_key()[..]) {
+                return Err(Error::Key);
             }
         }
         let coin_type = network.coin_type();
@@ -292,12 +327,14 @@ impl Reviewed {
                 LegacySigningError::Signer(e) => e,
                 LegacySigningError::Proposal(_) => Error::Key,
             })?;
-        let (account, pq_keys) = (self.account, &self.pq_keys);
+        let pq_keys = &self.pq_keys;
         self.pczt
             .sign_bonsai_without_funding(|request| {
                 let index = *pq_keys.get(request.pq_input()).ok_or(Error::Key)?;
-                let key =
-                    derive_regular_key(seed, network, account, index).map_err(|_| Error::Key)?;
+                let (_, key) = keys
+                    .iter()
+                    .find(|(derived, _)| *derived == index)
+                    .ok_or(Error::Key)?;
                 // Parsing checked that this public key commits to the coin being spent.
                 if request.public_key() != key.public_key() {
                     return Err(Error::Key);
@@ -319,6 +356,15 @@ impl Reviewed {
         }
         Ok(reply)
     }
+}
+
+/// The public key of the single-key body that `input` spends, if it spends one. Common's PQ
+/// signer signs only such an input.
+fn single_key(input: &section::Input) -> Option<&[u8]> {
+    let body = input.body();
+    let key = body.get(1..body.len().checked_sub(1)?)?;
+    let single = transparent::pq::single_key::body(input.coin().parameters(), key).ok()?;
+    (single.0 == body).then_some(key)
 }
 
 /// What a bare signature under `parameters` adds to its PQ input in the reply. The PCZT's
