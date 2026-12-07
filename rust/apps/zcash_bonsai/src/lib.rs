@@ -74,7 +74,9 @@ pub fn derive_regular_key(
 }
 
 impl Receiver {
-    fn from_public_key(network: NetworkType, public_key: [u8; 40]) -> Self {
+    /// The receiver whose single-key Bonsai body holds `public_key`, with its commitment
+    /// and its address on `network`.
+    pub fn from_public_key(network: NetworkType, public_key: [u8; 40]) -> Self {
         let mut body = [0u8; 42];
         body[0] = 40;
         body[1..41].copy_from_slice(&public_key);
