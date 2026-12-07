@@ -1,7 +1,6 @@
-//! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
-//! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
-//! Both fixtures were then re-encoded with the final v7 version group ID, so the
-//! request spends the re-encoded funding transaction.
+//! The wallet mined the funding transaction at Regtest height 111, on a BLAKE2 Bonsai node
+//! with the final v7 version group ID. Its disposable seed starts with 110 as a
+//! little-endian u32, followed by 28 bytes of decimal 42.
 use core::convert::Infallible;
 use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request};
 use orchard::{
@@ -77,7 +76,7 @@ fn payment() -> Request {
         pq_keys: vec![1],
         change: Some(Change {
             pq_output: 0,
-            key_index: 2,
+            key_index: 1,
         }),
     }
 }
@@ -172,14 +171,14 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     );
     assert_eq!(review.outputs[0].amount_zat, 100_000);
     assert!(!review.outputs[0].change);
-    assert_eq!(review.outputs[1].address, receiver(2).address);
+    assert_eq!(review.outputs[1].address, receiver(1).address);
     assert!(review.outputs[1].change);
     assert_eq!(review.outputs[1].amount_zat, 3_847_000);
     let signed = reviewed.sign(&seed(), &mut HostKeys).unwrap();
     let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
     assert_eq!(
         extract(REQUEST, &signed, &[funding]).txid().to_string(),
-        "4a97521cc1439e09e769bc059cb688c443e323383144a12fef8f6dd102d43192"
+        "7d80ec24ed339b472cdc0bbda9444fe56139a0f42c41f15036e9fbf58906cb39"
     );
 }
 
@@ -217,7 +216,7 @@ fn signs_a_legacy_input_with_the_firmware_keys() {
                 legacy_funding.transparent_bundle().unwrap().vout[0].clone(),
             )
             .unwrap();
-        let change = receiver(2);
+        let change = receiver(1);
         builder
             .add_transparent_pq_output::<Infallible>(
                 ParameterSet::Bonsai,
