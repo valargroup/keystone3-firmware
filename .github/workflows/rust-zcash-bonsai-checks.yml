@@ -1,0 +1,54 @@
+on:
+  pull_request:
+    paths:
+      - bonsai-regtest-signer/**
+      - rust/apps/zcash_bonsai/**
+      - .github/workflows/rust-zcash-bonsai-checks.yml
+
+name: Zcash Bonsai Checks
+
+permissions:
+  contents: read
+
+jobs:
+  BonsaiTests:
+    name: Bonsai Regtest signer and receiver tests
+    runs-on: ubuntu-latest
+    env:
+      # The wallet's recovery vectors and the release's Bonsai vectors, copied into the tests.
+      WALLET_VECTORS: https://raw.githubusercontent.com/zakura-core/wallet-libraries/2bb3ab2c524b261bf1b066f81cfbf9175b383724/librustzcash/zcash_client_backend/src/pq_transparent/bonsai_recovery_vectors.txt
+      BONSAI_VECTORS: https://raw.githubusercontent.com/valargroup/bonsai/54bf46204dba57f6b770d19ab0916c6980230eb1/vectors
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+
+      - name: Read Rust toolchain
+        run: echo "RUST_TOOLCHAIN=$(cat rust-toolchain)" >> $GITHUB_ENV
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt
+
+      - name: The copied vectors equal their sources
+        run: |
+          curl -fsSL "$WALLET_VECTORS" | cmp - rust/apps/zcash_bonsai/src/wallet_recovery_vectors.txt
+          for name in pk.bin 130.msg 130.sig; do
+            curl -fsSL "$BONSAI_VECTORS/$name" | cmp - "rust/apps/zcash_bonsai/tests/release_vectors/$name"
+          done
+
+      - name: Format
+        run: |
+          (cd bonsai-regtest-signer && cargo +"$RUST_TOOLCHAIN" fmt --check)
+          (cd rust/apps/zcash_bonsai && cargo +"$RUST_TOOLCHAIN" fmt --check)
+
+      # Every test step runs, so one failing suite does not hide the others.
+      - name: Run rust/apps/zcash_bonsai
+        if: ${{ !cancelled() }}
+        run: cargo +"$RUST_TOOLCHAIN" test --locked --no-fail-fast --manifest-path rust/apps/zcash_bonsai/Cargo.toml
+
+      - name: Build bonsai-regtest-signer without test counters
+        if: ${{ !cancelled() }}
+        run: cargo +"$RUST_TOOLCHAIN" test --locked --no-run --manifest-path bonsai-regtest-signer/Cargo.toml
+
+      - name: Run bonsai-regtest-signer with sign-call counts
+        if: ${{ !cancelled() }}
+        run: cargo +"$RUST_TOOLCHAIN" test --locked --no-fail-fast --manifest-path bonsai-regtest-signer/Cargo.toml --features review-count
