@@ -1,0 +1,55 @@
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - bonsai-regtest-signer/**
+      - .github/workflows/rust-zcash-bonsai-qr.yml
+
+name: Zcash Bonsai QR Transport
+
+permissions:
+  contents: read
+
+jobs:
+  QrTransport:
+    name: Signed Bonsai replies through QR codes (device-testing-40, 41)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # zxing-cpp v3.2.1, the reader these tests were written against.
+      ZXING_CPP_COMMIT: f2eb9fdb58d06d0297f6ef739e24dc6253d34f07
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+
+      - name: Read Rust toolchain
+        run: echo "RUST_TOOLCHAIN=$(cat rust-toolchain)" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+
+      # Ubuntu 24.04 ships qrencode 4.1.1. libstb-dev supplies the image loader of ZXingReader.
+      - name: Install qrencode and stb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qrencode libstb-dev
+          qrencode -V
+
+      - name: Build ZXingReader
+        run: |
+          src="$RUNNER_TEMP/zxing-cpp"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/zxing-cpp/zxing-cpp "$ZXING_CPP_COMMIT"
+          git -C "$src" checkout -q FETCH_HEAD
+          cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DZXING_WRITERS=OFF -DZXING_EXAMPLES=ON -DZXING_DEPENDENCIES=LOCAL
+          cmake --build "$src/build" -j "$(nproc)" --target ZXingReader
+          echo "$src/build/example" >> "$GITHUB_PATH"
+
+      - name: Reply transport tests
+        run: |
+          ZXingReader -version
+          cargo +"$RUST_TOOLCHAIN" test --locked --no-fail-fast --manifest-path bonsai-regtest-signer/Cargo.toml \
+            --features review-qr --test approval -- --nocapture qr_transport::

@@ -91,23 +91,36 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{format, vec::Vec};
+
+    /// device-testing-38: the device restores the receivers that the software wallet derives
+    /// from the same seed. `wallet_recovery_vectors.txt` is the wallet's own file, copied byte
+    /// for byte from zakura-core/wallet-libraries
+    /// `librustzcash/zcash_client_backend/src/pq_transparent/bonsai_recovery_vectors.txt` at
+    /// `2bb3ab2c524b261bf1b066f81cfbf9175b383724`; CI checks the copy against that revision.
     #[test]
     fn matches_the_software_wallet_recovery_vectors() {
         let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
-        for row in include_str!("recovery_vectors.txt")
+        let mut failures = Vec::new();
+        for row in include_str!("wallet_recovery_vectors.txt")
             .lines()
             .filter(|row| !row.starts_with('#'))
         {
-            let fields: alloc::vec::Vec<_> = row.split_whitespace().collect();
-            let key = provision(
-                &seed,
-                fields[0].parse().unwrap(),
-                fields[1].parse().unwrap(),
-            )
-            .unwrap();
-            assert_eq!(hex::encode(key.public_key), fields[2]);
-            assert_eq!(hex::encode(key.commitment), fields[3]);
-            assert_eq!(key.address, fields[4]);
+            let fields: Vec<_> = row.split_whitespace().collect();
+            let (account, index) = (fields[0].parse().unwrap(), fields[1].parse().unwrap());
+            let key = provision(&seed, account, index).unwrap();
+            for (column, device, wallet) in [
+                ("public key", hex::encode(key.public_key), fields[2]),
+                ("commitment", hex::encode(key.commitment), fields[3]),
+                ("address", key.address.clone(), fields[4]),
+            ] {
+                if device != wallet {
+                    failures.push(format!(
+                        "account {account} index {index} {column}: device {device}, wallet {wallet}"
+                    ));
+                }
+            }
         }
+        assert!(failures.is_empty(), "device-testing-38: {failures:#?}");
     }
 }
