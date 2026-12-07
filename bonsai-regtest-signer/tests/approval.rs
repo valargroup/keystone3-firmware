@@ -285,6 +285,7 @@ fn approval_counts_sign_calls_and_capacity_comes_first() {
 /// new funding transaction, to the fixture recipient with change to key 2.
 struct Funded {
     envelope: Vec<u8>,
+    #[cfg(feature = "review-count")]
     funding: Transaction,
     raw: Vec<u8>,
     indices: Vec<u32>,
@@ -400,6 +401,7 @@ impl Funded {
         funding.write(&mut raw).unwrap();
         Self {
             envelope,
+            #[cfg(feature = "review-count")]
             funding,
             raw,
             indices: indices.to_vec(),
@@ -423,6 +425,7 @@ impl Funded {
     }
 
     /// `envelope` with the signatures of `signed` copied into the inputs that `mask` selects.
+    #[cfg(feature = "review-count")]
     fn partly_signed(&self, signed: &[u8], mask: u32) -> Vec<u8> {
         let signed = Pczt::parse(signed, &network(), TARGET).unwrap();
         let mut partial = Pczt::parse(&self.envelope, &network(), TARGET).unwrap();
