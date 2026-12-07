@@ -347,7 +347,8 @@ impl Funded {
             .iter()
             .map(|&i| app_zcash_bonsai::provision(&seed(), 0, i).unwrap())
             .collect();
-        let paying = |each: u64| {
+        // The wallet keeps 1,000,000 zatoshis and the remainder of the even split.
+        let paying = |each: u64, kept: u64| {
             let mut b = builder();
             b.add_transparent_p2pkh_input(
                 public,
@@ -355,8 +356,7 @@ impl Funded {
                 coin.transparent_bundle().unwrap().vout[0].clone(),
             )
             .unwrap();
-            b.add_transparent_output(&wallet, amount(1_000_000))
-                .unwrap();
+            b.add_transparent_output(&wallet, amount(kept)).unwrap();
             for receiver in &owned {
                 b.add_transparent_pq_output::<Infallible>(
                     ParameterSet::Bonsai,
@@ -367,9 +367,10 @@ impl Funded {
             }
             b
         };
-        let fee = paying(1).get_fee(&rule).unwrap().into_u64();
+        let fee = paying(1, 1_000_000).get_fee(&rule).unwrap().into_u64();
         let each = (4_000_000 - fee) / indices.len() as u64;
-        let mut funding = envelope(paying(each));
+        let kept = 5_000_000 - fee - each * indices.len() as u64;
+        let mut funding = envelope(paying(each, kept));
         funding
             .sign_legacy(0, &key, core::slice::from_ref(&coin))
             .unwrap();
@@ -595,4 +596,173 @@ fn existing_signatures_and_final_scripts_are_verified() {
         }
     }
     assert!(failures.is_empty(), "device-testing-36: {failures:#?}");
+}
+
+/// device-testing-41: the signed reply on its way back to the wallet as QR codes. These tests
+/// build with the `review-qr` feature.
+#[cfg(feature = "review-qr")]
+mod qr_transport {
+    use super::*;
+    use ur_parse_lib::keystone_ur_encoder::probe_encode;
+    use ur_registry::{traits::RegistryItem, zcash::zcash_pczt::ZcashPczt};
+
+    /// Receiver indices of the payments with 1, 2, 3, 8 and 9 inputs, one key per input. Index
+    /// 2 receives the change.
+    const INPUT_KEYS: [&[u32]; 5] = [
+        &[1],
+        &[1, 3],
+        &[1, 3, 5],
+        &[1, 3, 4, 5, 6, 7, 8, 9],
+        &[1, 3, 4, 5, 6, 7, 8, 9, 10],
+    ];
+
+    /// Largest UR fragments: the 180 bytes of device-testing-40, and the 200 bytes that
+    /// `sign_zcash_tx` passes (`FRAGMENT_MAX_LENGTH_DEFAULT` in `rust/rust_c/src/common/ur.rs`).
+    const FRAGMENT_LENGTHS: [usize; 2] = [180, 200];
+
+    /// Keystone's limit on a received `zcash-pczt` message in cypherpunk builds
+    /// (`rust/rust_c/src/common/ur_budget.rs`). Other builds allow 14 KiB.
+    const INBOUND_QR_LIMIT: usize = 32 * 1024;
+
+    /// Bytes of the `zcash-pczt` message that carries a PCZT of `len` bytes: the SDK's
+    /// one-entry map head, the key 1, and the PCZT as a CBOR byte string. The byte string's head
+    /// takes 1, 2, 3, 5 or 9 bytes as the length grows (RFC 8949, section 3).
+    fn zcash_pczt_message_bytes(len: usize) -> usize {
+        let head = match len {
+            0..24 => 1,
+            24..0x100 => 2,
+            0x100..0x1_0000 => 3,
+            0x1_0000..0x1_0000_0000 => 5,
+            _ => 9,
+        };
+        2 + head + len
+    }
+
+    /// The frames Keystone shows for `reply`, with the fragment count. `sign_zcash_tx` wraps the
+    /// PCZT in a `zcash-pczt` message; `UREncodeResult::encode` takes the first frame from
+    /// `probe_encode` and `get_next_part` the rest, and both upper-case the text.
+    fn reply_frames(reply: &[u8], fragment: usize) -> (usize, impl FnMut() -> String) {
+        let message: Vec<u8> = ZcashPczt::new(reply.to_vec()).try_into().unwrap();
+        let encoded = probe_encode(
+            &message,
+            fragment,
+            ZcashPczt::get_registry_type().get_type(),
+        )
+        .unwrap();
+        let mut encoder = encoded
+            .encoder
+            .expect("the reply takes more than one frame");
+        let count = encoder.fragment_count();
+        let mut first = Some(encoded.data);
+        let next = move || {
+            first
+                .take()
+                .unwrap_or_else(|| encoder.next_part().unwrap())
+                .to_uppercase()
+        };
+        (count, next)
+    }
+
+    /// device-testing-41 (HE-T11, FOOT-019): for 1, 2, 3, 8 and 9 inputs the reply size, the
+    /// smallest capacity the signer accepts and the frame counts equal the values computed from
+    /// the encodings. The reply is the request plus one postcard signature entry per input. The
+    /// capacity is the larger of the reply and the request with its funding. A frame count is
+    /// the `zcash-pczt` message length over the fragment length, rounded up (the BC-UR fountain
+    /// encoder). The 8- and 9-input replies lie on either side of 65,535 bytes, where the CBOR
+    /// head of the PCZT grows from 3 to 5 bytes. The 8-input reply sent back as a request is
+    /// above Keystone's 32 KiB inbound limit, and the signer refuses it at that capacity with
+    /// `Error::Capacity` before the review.
+    #[test]
+    fn reply_sizes_capacities_and_frame_counts_follow_the_encodings() {
+        let mut failures = Vec::new();
+        let mut large = None;
+        for keys in INPUT_KEYS {
+            let inputs = keys.len();
+            let funded = Funded::new(keys);
+            let reply_bytes = funded.envelope.len() + inputs * signature_entry_bytes();
+            let capacity = reply_bytes.max(funded.envelope.len() + funded.raw.len());
+            let reply = funded
+                .authorize(&funded.envelope, 1 << 20, |_| true)
+                .unwrap();
+            if reply.len() != reply_bytes {
+                failures.push(format!(
+                    "{inputs} inputs: the reply has {} bytes, not {reply_bytes}",
+                    reply.len()
+                ));
+            }
+            let message: Vec<u8> = ZcashPczt::new(reply.clone()).try_into().unwrap();
+            if message.len() != zcash_pczt_message_bytes(reply.len()) {
+                failures.push(format!(
+                    "{inputs} inputs: the zcash-pczt message has {} bytes, not {}",
+                    message.len(),
+                    zcash_pczt_message_bytes(reply.len())
+                ));
+            }
+            let mut counts = Vec::new();
+            for fragment in FRAGMENT_LENGTHS {
+                let frames = zcash_pczt_message_bytes(reply_bytes).div_ceil(fragment);
+                let (count, _) = reply_frames(&reply, fragment);
+                if count != frames {
+                    failures.push(format!(
+                        "{inputs} inputs, {fragment}-byte fragments: {count} frames, not {frames}"
+                    ));
+                }
+                counts.push(count);
+            }
+            let mut reviewed = false;
+            let short = funded.authorize(&funded.envelope, capacity - 1, |_| {
+                reviewed = true;
+                false
+            });
+            if short != Err(Error::Capacity) || reviewed {
+                failures.push(format!(
+                    "{inputs} inputs: at {} bytes the signer returned {:?}, reviewed {reviewed}",
+                    capacity - 1,
+                    short.map(|reply| reply.len())
+                ));
+            }
+            match funded.authorize(&funded.envelope, capacity, |_| true) {
+                Ok(at_capacity) if at_capacity == reply => {}
+                Ok(other) => failures.push(format!(
+                    "{inputs} inputs: at {capacity} bytes a {}-byte reply that differs",
+                    other.len()
+                )),
+                Err(error) => failures.push(format!(
+                    "{inputs} inputs: refused at the computed capacity {capacity} with {error:?}"
+                )),
+            }
+            println!(
+                "{inputs} inputs: capacity {capacity}, reply {}, frames {counts:?} for {FRAGMENT_LENGTHS:?}-byte fragments",
+                reply.len()
+            );
+            if inputs == 8 {
+                large = Some((funded, reply));
+            }
+        }
+        let (funded, request) = large.unwrap();
+        assert!(zcash_pczt_message_bytes(request.len()) > INBOUND_QR_LIMIT);
+        let mut reviewed = false;
+        let refused = funded.authorize(&request, INBOUND_QR_LIMIT, |_| {
+            reviewed = true;
+            true
+        });
+        if refused != Err(Error::Capacity) || reviewed {
+            failures.push(format!(
+                "a {}-byte request at the {INBOUND_QR_LIMIT}-byte limit: {:?}, reviewed {reviewed}",
+                request.len(),
+                refused.map(|reply| reply.len())
+            ));
+        }
+        // Paired control: with room for itself and its funding, the request comes back unchanged.
+        let received = request.len() + funded.raw.len();
+        let control = funded.authorize(&request, received, |_| true);
+        if control.as_ref() != Ok(&request) {
+            failures.push(format!(
+                "the {}-byte request at {received} bytes: {:?}",
+                request.len(),
+                control.map(|reply| reply.len())
+            ));
+        }
+        assert!(failures.is_empty(), "device-testing-41: {failures:#?}");
+    }
 }
