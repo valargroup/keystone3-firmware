@@ -440,6 +440,7 @@ dependencies = [
  "zakura-primitives",
  "zakura-protocol",
  "zakura-transparent",
+ "zakura-zcash-script",
  "zip32 0.2.1",
  "zip32 0.3.0",
 ]
