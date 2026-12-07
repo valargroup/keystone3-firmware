@@ -12,7 +12,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use app_zcash_bonsai::derive_regular_key;
+use app_zcash_bonsai::{Receiver, derive_regular_key};
 use primitives::transaction::{
     Authorization, Authorized, TransactionData,
     pq::pczt::{self as section, SignerError},
@@ -268,17 +268,6 @@ impl Reviewed {
             return Err(Error::Wallet);
         }
         let network = self.review.network;
-        if let Some(change) = self.change {
-            let own = app_zcash_bonsai::provision(seed, network, self.account, change.key_index)
-                .map_err(|_| Error::Key)?;
-            if own.commitment
-                != *self.pczt.pq_transparent().outputs()[change.pq_output as usize]
-                    .txout()
-                    .commitment()
-            {
-                return Err(Error::Change);
-            }
-        }
         // Common's PQ signer asks for one input's signature at a time, so a key that did not
         // match a later input would show only after the inputs before it were signed. The
         // device derives each key once and checks every input that waits for a signature
@@ -300,6 +289,23 @@ impl Reviewed {
             };
             if single_key(input) != Some(&keys[at].1.public_key()[..]) {
                 return Err(Error::Key);
+            }
+        }
+        // Change usually returns to the key a spent coin came from, so reuse that key
+        // instead of building its top tree again.
+        if let Some(change) = self.change {
+            let public_key = match keys.iter().find(|(index, _)| *index == change.key_index) {
+                Some((_, key)) => key.public_key(),
+                None => derive_regular_key(seed, network, self.account, change.key_index)
+                    .map_err(|_| Error::Key)?
+                    .public_key(),
+            };
+            if Receiver::from_public_key(network, public_key).commitment
+                != *self.pczt.pq_transparent().outputs()[change.pq_output as usize]
+                    .txout()
+                    .commitment()
+            {
+                return Err(Error::Change);
             }
         }
         let coin_type = network.coin_type();
