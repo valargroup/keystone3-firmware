@@ -1,5 +1,7 @@
 //! The wallet mined the funding transaction at Regtest height 111. Its disposable seed
 //! starts with 110 as a little-endian u32, followed by 28 bytes of decimal 42.
+//! Both fixtures were then re-encoded with the final v7 version group ID, so the
+//! request spends the re-encoded funding transaction.
 use core::convert::Infallible;
 use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request};
 use orchard::{
@@ -177,7 +179,7 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
     assert_eq!(
         extract(REQUEST, &signed, &[funding]).txid().to_string(),
-        "7e870377ab0d25d09ba369ad42e9a45688ebb9b20498871621cdfe51bb9a55de"
+        "4a97521cc1439e09e769bc059cb688c443e323383144a12fef8f6dd102d43192"
     );
 }
 

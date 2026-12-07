@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 [workspace]
 [dependencies]
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "710baee02e888c660bdd70822e68639daa06e4c5", default-features = false, features = ["v3-signer"] }
+wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a25db6cc53293abe160d9c72cec89b2b57e77d3a", default-features = false, features = ["v3-signer"] }
 app_zcash_bonsai = { path = "../rust/apps/zcash_bonsai" }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.3", default-features = false, features = ["backend-halo2"] }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.3", default-features = false }
@@ -19,7 +19,7 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 orchard = { package = "zakura-orchard", version = "=7.0.0-alpha.3", default-features = false }
 rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
 # The tests play the wallet's roles and stand in for the firmware's legacy keys.
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "710baee02e888c660bdd70822e68639daa06e4c5", default-features = false, features = ["v3"] }
+wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "a25db6cc53293abe160d9c72cec89b2b57e77d3a", default-features = false, features = ["v3"] }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.3", default-features = false, features = ["backend-halo2", "transparent-inputs"] }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.3", default-features = false, features = ["transparent-inputs"] }
 protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.3", default-features = false, features = ["local-consensus"] }
@@ -27,19 +27,19 @@ secp256k1 = { version = "0.33", default-features = false, features = ["alloc"] }
 zip32-transparent = { package = "zip32", version = "0.2", default-features = false }
 
 [patch.crates-io]
-zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-orchard-legacy = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
-zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "4ead2aa429dbb3dadf630c0f56637ebdf435923e" }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-orchard-legacy = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
+zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "8c6578eee52577b1284f16927f6980707428828b" }
