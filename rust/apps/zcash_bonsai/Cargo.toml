@@ -6,8 +6,8 @@ publish = false
 
 [dependencies]
 bonsai = { package = "zpq-blake2-160", version = "=0.4.0-rc.1", default-features = false, features = ["sign"] }
-zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "42e58bc512e81fa55bfcd9c032da7242ee086d97", default-features = false }
-zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "42e58bc512e81fa55bfcd9c032da7242ee086d97", default-features = false }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "e5c78bf0b0e604d8d46c02e5c036c6abae4a7b23", default-features = false }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "e5c78bf0b0e604d8d46c02e5c036c6abae4a7b23", default-features = false }
 sha2.workspace = true
 zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
 zeroize.workspace = true
