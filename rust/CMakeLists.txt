@@ -67,9 +67,12 @@ set(COPY_BINDINGS_TARGET
 # compile rust lib
 set(CARGO_FLAG --release -p rust_c --no-default-features)
 set(CARGO_FEATURES ${FEATURE})
-# -DBONSAI_REGTEST=ON builds a Regtest device that signs Bonsai payments.
+# -DBONSAI=ON builds a device that signs Bonsai payments, and -DBONSAI_REGTEST=ON also
+# moves its account to the wallet's Bonsai Regtest chain.
 if(BONSAI_REGTEST)
     set(CARGO_FEATURES ${CARGO_FEATURES},bonsai-regtest)
+elseif(BONSAI)
+    set(CARGO_FEATURES ${CARGO_FEATURES},bonsai)
 endif()
 set(CARGO_FLAG ${CARGO_FLAG} --features ${CARGO_FEATURES})
 if(CARGO_ARM_TARGET)

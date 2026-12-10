@@ -1,5 +1,5 @@
-//! Bonsai receiver provisioning for a device paired to a test wallet. The keys follow the
-//! software wallet's provisional ZIP 333 derivation, so they are not for live funds.
+//! Bonsai receiver provisioning. The keys follow the software wallet's ZIP 333 derivation,
+//! which is still provisional.
 #![no_std]
 
 extern crate alloc;
@@ -25,8 +25,6 @@ pub struct Receiver {
 pub enum DerivationError {
     Origin,
     Seed,
-    /// The software wallet derives no Mainnet key while ZIP 333 is provisional.
-    Mainnet,
 }
 
 /// Derives the wallet's regular Bonsai key on `network` for a single index. Returns public
@@ -46,17 +44,15 @@ pub fn provision(
 /// Derives the private key the device signs with, as the software wallet's provisional
 /// derivation does: ZIP 32 registered key derivation at `333' / coin_type' / account' /
 /// scope' / index'[scheme, profile]`, in the external scope 0. The network enters only
-/// through the coin type, so Testnet and Regtest share keys, and Mainnet is refused. The
-/// first 60 bytes of the result are the Bonsai secret, then its public seed.
+/// through the coin type, so Testnet and Regtest share keys and Mainnet keys are in a
+/// subtree of their own. The first 60 bytes of the result are the Bonsai secret, then its
+/// public seed.
 pub fn derive_regular_key(
     seed: &[u8],
     network: NetworkType,
     account: u32,
     index: u32,
 ) -> Result<SigningKey, DerivationError> {
-    if network == NetworkType::Main {
-        return Err(DerivationError::Mainnet);
-    }
     if account >= (1 << 31) || index >= (1 << 31) - 1 {
         return Err(DerivationError::Origin);
     }
@@ -123,12 +119,16 @@ mod tests {
         }
     }
 
+    /// The wallet's vectors have no Mainnet rows while it refuses Mainnet keys. This key
+    /// comes from its derivation with that refusal skipped.
     #[test]
-    fn refuses_mainnet_keys() {
-        let seed = [0; 32];
+    fn derives_mainnet_keys_like_the_wallet() {
+        let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let key = provision(&seed, NetworkType::Main, 0, 0).unwrap();
         assert_eq!(
-            provision(&seed, NetworkType::Main, 0, 0).err(),
-            Some(DerivationError::Mainnet)
+            hex::encode(key.public_key),
+            "468f0d04793e876ef4a99d54f09a65bb834469208b1259af35c2d2fb51f32a3799b11ef946934069"
         );
+        assert!(key.address.starts_with("tu1"));
     }
 }

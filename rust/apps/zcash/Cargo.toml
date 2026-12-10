@@ -45,7 +45,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 ] }
 
 [features]
-bonsai-regtest = ["dep:app_zcash_bonsai"]
+bonsai = ["dep:app_zcash_bonsai"]
 default = ["cypherpunk"]
 multi_coins = ["zcash_vendor/multi_coins", "keystore/multi_coins"]
 cypherpunk = ["zcash_vendor/cypherpunk", "keystore/cypherpunk"]

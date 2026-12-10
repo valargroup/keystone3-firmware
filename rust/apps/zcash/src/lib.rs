@@ -1,7 +1,7 @@
 #![no_std]
 extern crate alloc;
 
-#[cfg(feature = "bonsai-regtest")]
+#[cfg(feature = "bonsai")]
 pub use app_zcash_bonsai as bonsai;
 
 #[cfg(feature = "cypherpunk")]

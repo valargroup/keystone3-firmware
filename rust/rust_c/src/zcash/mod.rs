@@ -1,6 +1,6 @@
 pub mod structs;
 
-#[cfg(all(feature = "bonsai-regtest", feature = "cypherpunk"))]
+#[cfg(all(feature = "bonsai", feature = "cypherpunk"))]
 mod bonsai;
 
 use crate::common::{
@@ -110,13 +110,13 @@ pub unsafe extern "C" fn calculate_zcash_seed_fingerprint(
     result
 }
 
-/// Derives a regular Regtest receiver on the device. The caller supplies a writable
-/// seed buffer and a separate 40-byte public-key destination. The UI can display the
-/// returned address for verification and export the public key to the paired wallet.
+/// Derives a regular receiver on the network of the device's account. The caller supplies
+/// a writable seed buffer and a separate 40-byte public-key destination. The UI can display
+/// the returned address for verification and export the public key to the paired wallet.
 /// The seed buffer is cleared before returning.
-#[cfg(feature = "bonsai-regtest")]
+#[cfg(feature = "bonsai")]
 #[no_mangle]
-pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
+pub unsafe extern "C" fn provision_zcash_bonsai(
     seed: PtrBytes,
     seed_len: u32,
     account: u32,
@@ -125,6 +125,13 @@ pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
     public_key_len: u32,
 ) -> *mut SimpleResponse<c_char> {
     use crate::common::errors::ErrorCodes;
+    use keystone_bonsai_regtest_signer::Network;
+    use zcash_vendor::zcash_protocol::consensus::{NetworkType, Parameters};
+    let network = match ACCOUNT_NETWORK.network_type() {
+        NetworkType::Main => Network::Main,
+        NetworkType::Test => Network::Test,
+        NetworkType::Regtest => Network::Regtest,
+    };
     let invalid = || {
         SimpleResponse::error(
             ErrorCodes::InvalidData,
@@ -137,13 +144,7 @@ pub unsafe extern "C" fn provision_zcash_bonsai_regtest(
     }
     let seed = slice::from_raw_parts_mut(seed, seed_len as usize);
     let receiver = if !public_key.is_null() && public_key_len == 40 {
-        app_zcash::bonsai::provision(
-            seed,
-            keystone_bonsai_regtest_signer::Network::Regtest.into(),
-            account,
-            key_index,
-        )
-        .ok()
+        app_zcash::bonsai::provision(seed, network.into(), account, key_index).ok()
     } else {
         None
     };
@@ -191,7 +192,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let ufvk_text = unsafe { recover_c_char(ufvk) };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
-    #[cfg(feature = "bonsai-regtest")]
+    #[cfg(feature = "bonsai")]
     if bonsai::handles(&pczt.get_data()) {
         return match bonsai::check(&pczt.get_data(), seed_fingerprint, account_index) {
             Ok(()) => {
@@ -274,7 +275,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     // Check bound the request to the device's only Zcash account, account 0.
-    #[cfg(feature = "bonsai-regtest")]
+    #[cfg(feature = "bonsai")]
     if bonsai::handles(bytes) {
         return match bonsai::display(bytes, seed_fingerprint, 0) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
@@ -886,7 +887,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     seed.zeroize();
                     return UREncodeResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
                 }
-                #[cfg(feature = "bonsai-regtest")]
+                #[cfg(feature = "bonsai")]
                 let signed = if bonsai::handles(pczt_bytes) {
                     bonsai::sign(pczt_bytes, &seed_fingerprint, account_index, seed)
                 } else {
@@ -898,7 +899,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                         account_index,
                     )
                 };
-                #[cfg(not(feature = "bonsai-regtest"))]
+                #[cfg(not(feature = "bonsai"))]
                 let signed = app_zcash::sign_checked_pczt(
                     &MainNetwork,
                     pczt_bytes,
