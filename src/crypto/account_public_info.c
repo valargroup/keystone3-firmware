@@ -321,7 +321,13 @@ static bool g_zcashSeedFingerprintValid = false;
 #endif
 
 // 1.0.1 support slip39 for ada
+#ifdef FEATURE_BONSAI_REGTEST
+// TEMP: a distinct version makes the device re-derive its cached Zcash UFVK for the
+// NU8 Testnet fork instead of keeping one encoded for another network.
+static const char g_xpubInfoVersion[] = "1.0.2-nu8-testnet";
+#else
 static const char g_xpubInfoVersion[] = "1.0.2";
+#endif
 static const char g_multiSigInfoVersion[] = "1.0.0";
 
 static const ChainItem_t g_chainTable[] = {

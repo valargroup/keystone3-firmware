@@ -190,6 +190,14 @@ impl Default for SpendAuthCache {
     }
 }
 
+/// The ZIP 32 coin type of the shielded spends the device signs.
+#[cfg(all(feature = "cypherpunk", not(feature = "bonsai-regtest")))]
+const SPEND_COIN_TYPE: u32 = 133;
+
+/// TEMP: a Bonsai build signs for the NU8 Testnet fork, whose coin type is 1.
+#[cfg(all(feature = "cypherpunk", feature = "bonsai-regtest"))]
+const SPEND_COIN_TYPE: u32 = 1;
+
 /// Lean signer for the cypherpunk path. Drives the shallow `low_level_signer` and
 /// derives keys / signs each action in place, instead of materializing a full
 /// `RoleSigner` (which reconstructs the whole transaction to compute the sighash and
@@ -235,13 +243,14 @@ impl<'a> SeedSigner<'a> {
         &self,
         account_index: zcash_vendor::zip32::AccountId,
     ) -> Result<orchard::keys::SpendAuthorizingKey, ZcashError> {
-        let osk = orchard::keys::SpendingKey::from_zip32_seed(self.seed, 133, account_index)
-            .map_err(|e| {
-                ZcashError::SigningError(format!(
-                    "failed to derive {} spending key: {e:?}",
-                    self.pool
-                ))
-            })?;
+        let osk =
+            orchard::keys::SpendingKey::from_zip32_seed(self.seed, SPEND_COIN_TYPE, account_index)
+                .map_err(|e| {
+                    ZcashError::SigningError(format!(
+                        "failed to derive {} spending key: {e:?}",
+                        self.pool
+                    ))
+                })?;
         Ok(orchard::keys::SpendAuthorizingKey::from(&osk))
     }
 
@@ -330,7 +339,7 @@ impl PcztSigner for SeedSigner<'_> {
         let Some(account_index) = super::matching_seed_supported_orchard_account(
             &self.seed_fingerprint,
             action.spend().zip32_derivation().as_ref(),
-            133,
+            SPEND_COIN_TYPE,
             self.pool,
         )?
         else {

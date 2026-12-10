@@ -43,29 +43,12 @@ use zcash_vendor::{pczt::Pczt, zcash_protocol::consensus::MainNetwork};
 #[cfg(not(feature = "bonsai-regtest"))]
 pub(crate) const ACCOUNT_NETWORK: MainNetwork = MainNetwork;
 
-/// A Bonsai Regtest build exports a Regtest account, with the upgrade schedule of the
-/// wallet's Bonsai demo chain, where NU6 through NU8 activate at height 103. Its ordinary
-/// PCZT flows stay on mainnet and refuse Regtest payments.
+/// TEMP: a Bonsai build targets the NU8 Testnet fork (`Nu8PowTestnet3`), so it exports a
+/// Testnet account and checks and signs ordinary PCZTs as Testnet ones. Each PCZT names
+/// its consensus branch, so the fork's NU8 height isn't needed here.
 #[cfg(feature = "bonsai-regtest")]
-pub(crate) const ACCOUNT_NETWORK: zcash_vendor::zcash_protocol::local_consensus::LocalNetwork = {
-    use zcash_vendor::zcash_protocol::consensus::BlockHeight;
-    let early = Some(BlockHeight::from_u32(1));
-    let later = Some(BlockHeight::from_u32(103));
-    zcash_vendor::zcash_protocol::local_consensus::LocalNetwork {
-        overwinter: early,
-        sapling: early,
-        blossom: early,
-        heartwood: early,
-        canopy: early,
-        nu5: early,
-        nu6: later,
-        nu6_1: later,
-        nu6_2: later,
-        nu6_3: later,
-        nu7: later,
-        nu8: later,
-    }
-};
+pub(crate) const ACCOUNT_NETWORK: zcash_vendor::zcash_protocol::consensus::TestNetwork =
+    zcash_vendor::zcash_protocol::consensus::TestNetwork;
 use zeroize::Zeroize;
 
 // Cap both per-PCZT overhead and variable-size payload data to leave headroom
@@ -202,7 +185,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
         };
     }
     match app_zcash::check_pczt_cypherpunk(
-        &MainNetwork,
+        &ACCOUNT_NETWORK,
         &pczt.get_data(),
         &ufvk_text,
         seed_fingerprint,
@@ -281,7 +264,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };
     }
-    match app_zcash::parse_pczt_cypherpunk(&MainNetwork, bytes, &ufvk_text, seed_fingerprint) {
+    match app_zcash::parse_pczt_cypherpunk(&ACCOUNT_NETWORK, bytes, &ufvk_text, seed_fingerprint) {
         Ok(pczt) => TransactionParseResult::success(DisplayPczt::from(&pczt).c_ptr()).c_ptr(),
         Err(e) => TransactionParseResult::from(e).c_ptr(),
     }
@@ -506,7 +489,7 @@ pub unsafe extern "C" fn check_zcash_batch_tx_cypherpunk(
     let check_ctx = app_zcash::BatchCheckContext::new(&ufvk_text);
     for payload in payloads {
         match app_zcash::check_batch_pczt_with_display(
-            &MainNetwork,
+            &ACCOUNT_NETWORK,
             &payload,
             &check_ctx,
             seed_fingerprint,
@@ -891,7 +874,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     bonsai::sign(pczt_bytes, &seed_fingerprint, account_index, seed)
                 } else {
                     app_zcash::sign_checked_pczt(
-                        &MainNetwork,
+                        &ACCOUNT_NETWORK,
                         pczt_bytes,
                         seed,
                         &seed_fingerprint,
@@ -900,7 +883,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                 };
                 #[cfg(not(feature = "bonsai-regtest"))]
                 let signed = app_zcash::sign_checked_pczt(
-                    &MainNetwork,
+                    &ACCOUNT_NETWORK,
                     pczt_bytes,
                     seed,
                     &seed_fingerprint,
