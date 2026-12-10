@@ -345,12 +345,10 @@ impl Reviewed {
                 if request.public_key() != key.public_key() {
                     return Err(Error::Key);
                 }
-                let context = request.signing_context();
-                let mut message = Vec::with_capacity(1 + context.len() + request.digest().len());
-                message.push(u8::try_from(context.len()).map_err(|_| Error::Signing)?);
-                message.extend_from_slice(context);
-                message.extend_from_slice(request.digest());
-                Ok(Some(key.sign(&message).to_vec()))
+                let signature = key
+                    .sign(request.digest(), request.signing_context())
+                    .map_err(|_| Error::Signing)?;
+                Ok(Some(signature.to_vec()))
             })
             .map_err(|e| match e {
                 BonsaiSigningError::Signing(SignerError::Signer(e)) => e,
@@ -398,9 +396,8 @@ impl Authorization for Effects {
 
 /// Verifies the signature or final script that each PQ input already carries, as the
 /// network does: the final script must reveal the coin's committed script, and that
-/// script must accept the signature under the input's digest and the network's signing
-/// context. A bare signature is checked in the final script that the Spend Finalizer
-/// writes for it. The request must carry no Ironwood bundle, so its digests commit to its
+/// script must accept the signature under the input's digest and the signing context. A
+/// bare signature is checked in the final script that the Spend Finalizer writes for it. The request must carry no Ironwood bundle, so its digests commit to its
 /// transparent parts alone, and its transparent value pool delta is its fee.
 fn verify_existing_pq_spends(pczt: &Pczt) -> Result<(), Error> {
     let pq = pczt.pq_transparent();
@@ -455,7 +452,7 @@ fn verify_existing_pq_spends(pczt: &Pczt) -> Result<(), Error> {
             input
                 .coin()
                 .pq_output()
-                .verify_spend(pczt.network(), &script_sig.0.0, &checker),
+                .verify_spend(&script_sig.0.0, &checker),
             Ok(true)
         ) {
             return Err(Error::InvalidSignature(index));

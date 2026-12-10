@@ -1,13 +1,13 @@
 //! Bonsai receiver provisioning for a device paired to a test wallet. The keys follow the
-//! software wallet's provisional derivation, so they are not for live funds.
+//! software wallet's provisional ZIP 333 derivation, so they are not for live funds.
 #![no_std]
 
 extern crate alloc;
 use alloc::string::String;
 use bonsai::{params::N, KeyMode, SigningKey};
-use sha2::{Digest, Sha256};
 use zcash_address::unified::{pq_lookup, PqReceiver, PqScheme};
 use zcash_protocol::consensus::{NetworkConstants, NetworkType};
+use zcash_transparent::pq::{single_key, ParameterSet};
 use zeroize::Zeroizing;
 use zip32::{
     registered::{self, PathElement},
@@ -25,6 +25,8 @@ pub struct Receiver {
 pub enum DerivationError {
     Origin,
     Seed,
+    /// The software wallet derives no Mainnet key while ZIP 333 is provisional.
+    Mainnet,
 }
 
 /// Derives the wallet's regular Bonsai key on `network` for a single index. Returns public
@@ -42,27 +44,32 @@ pub fn provision(
 }
 
 /// Derives the private key the device signs with, as the software wallet's provisional
-/// derivation does: ZIP 32 registered key derivation at `zip' / coin_type' / account' /
-/// index'[scheme, profile]`. The network enters only through the coin type, so Testnet and
-/// Regtest share keys. The first 60 bytes of the result are the Bonsai secret, then its
-/// public seed.
+/// derivation does: ZIP 32 registered key derivation at `333' / coin_type' / account' /
+/// scope' / index'[scheme, profile]`, in the external scope 0. The network enters only
+/// through the coin type, so Testnet and Regtest share keys, and Mainnet is refused. The
+/// first 60 bytes of the result are the Bonsai secret, then its public seed.
 pub fn derive_regular_key(
     seed: &[u8],
     network: NetworkType,
     account: u32,
     index: u32,
 ) -> Result<SigningKey, DerivationError> {
+    if network == NetworkType::Main {
+        return Err(DerivationError::Mainnet);
+    }
     if account >= (1 << 31) || index >= (1 << 31) - 1 {
         return Err(DerivationError::Origin);
     }
     let path = [
         PathElement::new(ChildIndex::hardened(network.coin_type()), &[]),
         PathElement::new(ChildIndex::hardened(account), &[]),
+        // The external scope.
+        PathElement::new(ChildIndex::hardened(0), &[]),
         // The Bonsai scheme and the regular profile.
         PathElement::new(ChildIndex::hardened(index), &[1, 0]),
     ];
     let material = Zeroizing::new(
-        registered::cryptovalue_from_subpath(b"Zcash PQ transparent keys", seed, 0xfffe, &path)
+        registered::cryptovalue_from_subpath(b"Zcash PQ transparent keys", seed, 333, &path)
             .map_err(|_| DerivationError::Seed)?,
     );
     let (secret, public_seed) = material[..3 * N].split_at(2 * N);
@@ -77,11 +84,8 @@ impl Receiver {
     /// The receiver whose single-key Bonsai body holds `public_key`, with its commitment
     /// and its address on `network`.
     pub fn from_public_key(network: NetworkType, public_key: [u8; 40]) -> Self {
-        let mut body = [0u8; 42];
-        body[0] = 40;
-        body[1..41].copy_from_slice(&public_key);
-        body[41] = 0xba; // OP_CHECKBONSAISIG
-        let commitment = Sha256::digest(body).into();
+        let commitment = single_key::commitment(ParameterSet::Bonsai, &public_key)
+            .expect("a Bonsai public key has the Bonsai length");
         Self {
             public_key,
             commitment,
@@ -102,7 +106,6 @@ mod tests {
         {
             let fields: alloc::vec::Vec<_> = row.split_whitespace().collect();
             let network = match fields[0] {
-                "main" => NetworkType::Main,
                 "test" => NetworkType::Test,
                 "regtest" => NetworkType::Regtest,
                 other => panic!("unknown network {other}"),
@@ -118,5 +121,14 @@ mod tests {
             assert_eq!(hex::encode(key.commitment), fields[4]);
             assert_eq!(key.address, fields[5]);
         }
+    }
+
+    #[test]
+    fn refuses_mainnet_keys() {
+        let seed = [0; 32];
+        assert_eq!(
+            provision(&seed, NetworkType::Main, 0, 0).err(),
+            Some(DerivationError::Mainnet)
+        );
     }
 }
