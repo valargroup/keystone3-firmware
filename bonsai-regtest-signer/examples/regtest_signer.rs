@@ -34,10 +34,10 @@ fn main() {
         seed_fingerprint: wallet,
         account: 0,
         legacy_keys: vec![],
-        pq_keys: vec![1],
+        pq_keys: vec![0],
         change: Some(Change {
             pq_output: 0,
-            key_index: 1,
+            key_index: 0,
         }),
     };
     let reviewed = payment

@@ -1,6 +1,7 @@
-//! The wallet mined the funding transaction at Regtest height 111, on a BLAKE2 Bonsai node
-//! with the final v7 version group ID. Its disposable seed starts with 110 as a
-//! little-endian u32, followed by 28 bytes of decimal 42.
+//! The wallet mined the funding transaction at Regtest height 111, on a node with NU8 as
+//! merged: Bonsai 0.4.0-rc.2 under the fixed signing context, BLAKE2b output commitments
+//! and ZIP 333 keys. Its disposable seed starts with 110 as a little-endian u32, followed
+//! by 28 bytes of decimal 42.
 use core::convert::Infallible;
 use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request};
 use orchard::{
@@ -75,10 +76,10 @@ fn payment() -> Request {
         seed_fingerprint: wallet(),
         account: 0,
         legacy_keys: vec![],
-        pq_keys: vec![1],
+        pq_keys: vec![0],
         change: Some(Change {
             pq_output: 0,
-            key_index: 1,
+            key_index: 0,
         }),
     }
 }
@@ -145,13 +146,13 @@ fn builder(ironwood_anchor: Option<Anchor>) -> Builder<LocalNetwork, ()> {
     )
 }
 
-/// Adds the fixture's PQ coin, owned by the device's PQ key at index 1.
+/// Adds the fixture's PQ coin, owned by the device's PQ key at index 0.
 fn spend_fixture_coin(builder: &mut Builder<LocalNetwork, ()>) -> Zatoshis {
     let request = Pczt::parse(REQUEST, &network(), TARGET).unwrap();
     let coin = &request.pq_transparent().inputs()[0];
     builder
         .add_transparent_pq_input_external::<Infallible>(
-            &receiver(1).public_key,
+            &receiver(0).public_key,
             OutPoint::new(*coin.prevout_txid().as_ref(), coin.prevout_index()),
             *coin.coin(),
         )
@@ -186,8 +187,8 @@ fn legacy_coin() -> (secp256k1::PublicKey, Transaction) {
     (public, funding)
 }
 
-/// A payment into change at index 1 that spends `coins` PQ coins of the device's key at
-/// index 1, the fixture's coin and twins at the next outpoints. With `legacy`, it also
+/// A payment into change at index 0 that spends `coins` PQ coins of the device's key at
+/// index 0, the fixture's coin and twins at the next outpoints. With `legacy`, it also
 /// spends the legacy coin.
 fn payment_spending(coins: u32, legacy: bool) -> Request {
     let fixture = Pczt::parse(REQUEST, &network(), TARGET).unwrap();
@@ -195,7 +196,7 @@ fn payment_spending(coins: u32, legacy: bool) -> Request {
     let (public, funding) = legacy_coin();
     let legacy_coin = funding.transparent_bundle().unwrap().vout[0].clone();
     // A receiver takes a key derivation, which is slow in a debug build.
-    let key = receiver(1);
+    let key = receiver(0);
     let (spent, change_to) = (key.public_key, key.commitment);
     let build = |change| {
         let mut builder = builder(None);
@@ -242,7 +243,7 @@ fn payment_spending(coins: u32, legacy: bool) -> Request {
             })
             .into_iter()
             .collect(),
-        pq_keys: vec![1; coins as usize],
+        pq_keys: vec![0; coins as usize],
         ..payment()
     }
 }
@@ -335,24 +336,6 @@ fn swap(envelope: &[u8], a: &[u8], b: &[u8]) -> Vec<u8> {
     swapped
 }
 
-/// `envelope`, a Regtest request, moved to Testnet. The two share a coin type, so only
-/// the envelope's network byte changes.
-fn on_testnet(envelope: &[u8]) -> Vec<u8> {
-    let mut moved: Vec<_> = (0..64)
-        .filter(|&at| envelope[at] == 2)
-        .map(|at| {
-            let mut moved = envelope.to_vec();
-            moved[at] = 1;
-            moved
-        })
-        .filter(|moved| {
-            Pczt::parse_on_device(moved).is_ok_and(|pczt| pczt.network() == NetworkType::Test)
-        })
-        .collect();
-    assert_eq!(moved.len(), 1);
-    moved.remove(0)
-}
-
 /// `envelope`, the unsigned two-coin payment, with the coin of PQ input `index` replaced by
 /// one of the same value that commits to the script `OP_1`, which no key signs. The input
 /// carries the final script `script_sig`, if any.
@@ -431,14 +414,14 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     );
     assert_eq!(review.outputs[0].amount_zat, 100_000);
     assert!(!review.outputs[0].change);
-    assert_eq!(review.outputs[1].address, receiver(1).address);
+    assert_eq!(review.outputs[1].address, receiver(0).address);
     assert!(review.outputs[1].change);
     assert_eq!(review.outputs[1].amount_zat, 3_847_000);
     let signed = reviewed.sign(&seed(), &mut HostKeys).unwrap();
     let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
     assert_eq!(
         extract(REQUEST, &signed, &[funding]).txid().to_string(),
-        "7d80ec24ed339b472cdc0bbda9444fe56139a0f42c41f15036e9fbf58906cb39"
+        "965b21dc21229aba793bd7445d664745cd3d3e2d222a5e26e674aec6a92bc193"
     );
 }
 
@@ -557,7 +540,7 @@ fn refuses_any_ironwood_bundle() {
     builder
         .add_transparent_pq_output::<Infallible>(
             ParameterSet::Bonsai,
-            &receiver(1).commitment,
+            &receiver(0).commitment,
             (value - fee).unwrap(),
         )
         .unwrap();
@@ -662,58 +645,66 @@ fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
 
     let first_only = with_signatures(&request.envelope, reply, |index| index == 0);
     let second_only = with_signatures(&request.envelope, reply, |index| index == 1);
-    // The final script pushes the signature with its hash type, then the 42-byte body with
-    // a one-byte push.
+    // The final script pushes the bare signature, then the 42-byte body with a one-byte
+    // push.
     let body_push = |index: usize| script(index).len() - 43;
-    let with_hash_type = |index: usize, hash_type: u8| {
-        let mut script = script(index);
-        let at = body_push(index) - 1;
-        assert_eq!(script[at], 1);
-        script[at] = hash_type;
-        script
-    };
     let around =
         |index: usize, before: &[u8], after: &[u8]| [before, &script(index), after].concat();
+    // A final script whose last push isn't the body's minimal push is malformed, and the
+    // request is refused as it is parsed.
     let cases = [
         // Input 0 carries a corrupt signature, and input 1 waits for one.
-        (corrupt(&first_only, &signature(0)), 0),
+        (
+            corrupt(&first_only, &signature(0)),
+            Error::InvalidSignature(0),
+        ),
         // Input 1 carries a corrupt signature, and input 0 waits for one.
-        (corrupt(&second_only, &signature(1)), 1),
+        (
+            corrupt(&second_only, &signature(1)),
+            Error::InvalidSignature(1),
+        ),
         // Both carry signatures, and that of input 1 is corrupt.
-        (corrupt(reply, &signature(1)), 1),
+        (corrupt(reply, &signature(1)), Error::InvalidSignature(1)),
         // Each input carries the other's signature, made by the same key.
-        (swap(reply, &signature(0), &signature(1)), 0),
+        (
+            swap(reply, &signature(0), &signature(1)),
+            Error::InvalidSignature(0),
+        ),
         // Input 1 carries the signature of input 0, and input 0 waits for one.
-        (replace(&second_only, &signature(1), &signature(0)), 1),
-        // The request moves to Testnet, which shares Regtest's coin type, so the signatures
-        // were made under another network's signing context.
-        (on_testnet(reply), 0),
+        (
+            replace(&second_only, &signature(1), &signature(0)),
+            Error::InvalidSignature(1),
+        ),
         // Input 0 carries its signature, and input 1 claims one zatoshi more for its coin,
         // to which the signature of input 0 also commits.
-        (raise_second_coin_value(&first_only), 0),
-        // Both are final, and the script of input 0 holds a corrupt signature.
-        (corrupt(&finalized_bytes, &script(0)), 0),
-        // Both are final, and the script of input 1 is `OP_1`.
-        (replace_script(&finalized_bytes, &script(1), &[0x51]), 1),
-        // The script of input 0 names `SIGHASH_ALL | SIGHASH_ANYONECANPAY`.
         (
-            replace_script(&finalized_bytes, &script(0), &with_hash_type(0, 0x81)),
-            0,
+            raise_second_coin_value(&first_only),
+            Error::InvalidSignature(0),
+        ),
+        // Both are final, and the script of input 0 holds a corrupt signature.
+        (
+            corrupt(&finalized_bytes, &script(0)),
+            Error::InvalidSignature(0),
+        ),
+        // Both are final, and the script of input 1 is `OP_1`.
+        (
+            replace_script(&finalized_bytes, &script(1), &[0x51]),
+            Error::Envelope,
         ),
         // The script of input 1 starts with `OP_NOP`, so it is not push-only.
         (
             replace_script(&finalized_bytes, &script(1), &around(1, &[0x61], &[])),
-            1,
+            Error::Envelope,
         ),
         // The script of input 0 ends with an empty push, so its last push is not the body.
         (
             replace_script(&finalized_bytes, &script(0), &around(0, &[], &[0])),
-            0,
+            Error::Envelope,
         ),
         // The script of input 1 pushes `1` before the signature, which leaves two items.
         (
             replace_script(&finalized_bytes, &script(1), &around(1, &[0x51], &[])),
-            1,
+            Error::InvalidSignature(1),
         ),
         // The script of input 0 pushes the body with `OP_PUSHDATA1`, which is not minimal.
         (
@@ -727,12 +718,12 @@ fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
                 ]
                 .concat(),
             ),
-            0,
+            Error::Envelope,
         ),
     ];
     let (requests, refusals): (Vec<_>, Vec<_>) = cases
         .into_iter()
-        .map(|(envelope, input)| (request_with(envelope), Err(Error::InvalidSignature(input))))
+        .map(|(envelope, refusal)| (request_with(envelope), Err(refusal)))
         .unzip();
     assert_eq!(
         requests
@@ -861,7 +852,7 @@ fn checks_every_input_before_the_first_signature() {
         );
     }
     let with_legacy = payment_spending(2, true);
-    for pq_keys in [vec![1, 3], vec![3, 1], vec![1, u32::MAX]] {
+    for pq_keys in [vec![0, 3], vec![3, 0], vec![0, u32::MAX]] {
         let request = Request {
             pq_keys,
             ..with_legacy.clone()
