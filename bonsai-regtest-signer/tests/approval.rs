@@ -17,7 +17,7 @@ use protocol::{
     consensus::{BlockHeight, BranchId, NetworkType},
     local_consensus::LocalNetwork,
     memo::MemoBytes,
-    value::Zatoshis,
+    value::{ZatBalance, Zatoshis},
 };
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use std::sync::OnceLock;
@@ -128,13 +128,16 @@ fn extract(envelope: &[u8], signed: &[u8], funding: &[Transaction]) -> Transacti
     finalized.extract().unwrap()
 }
 
-fn builder(ironwood_anchor: Option<Anchor>) -> Builder<LocalNetwork, ()> {
+fn builder(
+    orchard_anchor: Option<Anchor>,
+    ironwood_anchor: Option<Anchor>,
+) -> Builder<LocalNetwork, ()> {
     Builder::new(
         network(),
         TARGET,
         BuildConfig::Standard {
             sapling_anchor: None,
-            orchard_anchor: None,
+            orchard_anchor,
             ironwood_anchor,
             orchard_padding: BundlePadding::DEFAULT,
             ironwood_padding: BundlePadding::DEFAULT,
@@ -195,7 +198,7 @@ fn payment_spending(coins: u32, legacy: bool) -> Request {
     let key = receiver(0);
     let (spent, change_to) = (key.public_key, key.commitment);
     let build = |change| {
-        let mut builder = builder(None);
+        let mut builder = builder(None, None);
         for next in 0..coins {
             builder
                 .add_transparent_pq_input_external::<Infallible>(
@@ -434,7 +437,7 @@ fn refuses_a_payment_into_ironwood() {
     let recipient = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap())
         .address(Diversifier::from_bytes([0; 11]), Scope::External);
     let build = |value| {
-        let mut builder = builder(Some(Anchor::empty_tree()));
+        let mut builder = builder(None, Some(Anchor::empty_tree()));
         spend_fixture_coin(&mut builder);
         builder
             .add_ironwood_output::<Infallible>(None, recipient, value, MemoBytes::empty())
@@ -443,7 +446,7 @@ fn refuses_a_payment_into_ironwood() {
     };
     let rule = zip317::FeeRule::standard();
     let fee = build(Zatoshis::const_from_u64(1)).get_fee(&rule).unwrap();
-    let value = spend_fixture_coin(&mut builder(None));
+    let value = spend_fixture_coin(&mut builder(None, None));
     let parts = build((value - fee).unwrap())
         .build_for_pczt(UnwrapErr(SysRng), &rule)
         .unwrap()
@@ -455,6 +458,47 @@ fn refuses_a_payment_into_ironwood() {
         ..payment()
     };
     assert_eq!(sign(&payment, 1 << 20), Err(Error::Output));
+}
+
+/// No request from the wallet carries a Sapling or an Orchard bundle, so the device refuses
+/// one before review, even when it moves no value into or out of its pool.
+#[test]
+fn refuses_an_orchard_bundle_that_moves_no_value() {
+    let fvk = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap());
+    let recipient = fvk.address(Diversifier::from_bytes([0; 11]), Scope::Internal);
+    let build = |value| {
+        let mut builder = builder(Some(Anchor::empty_tree()), None);
+        spend_fixture_coin(&mut builder);
+        // Orchard takes only change under NU8.
+        builder
+            .add_orchard_change_output::<Infallible>(
+                fvk.clone(),
+                None,
+                recipient,
+                Zatoshis::ZERO,
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        builder
+            .add_transparent_output(&TransparentAddress::PublicKeyHash([0; 20]), value)
+            .unwrap();
+        builder
+    };
+    let rule = zip317::FeeRule::standard();
+    let fee = build(Zatoshis::const_from_u64(1)).get_fee(&rule).unwrap();
+    let value = spend_fixture_coin(&mut builder(None, None));
+    let parts = build((value - fee).unwrap())
+        .build_for_pczt(UnwrapErr(SysRng), &rule)
+        .unwrap()
+        .pczt_parts;
+    let pczt = Pczt::from_parts(parts, TARGET).unwrap();
+    assert_eq!(pczt.orchard_value_balance().unwrap(), ZatBalance::zero());
+    let request = Request {
+        envelope: pczt.serialize(),
+        change: None,
+        ..payment()
+    };
+    assert_eq!(sign(&request, 1 << 20), Err(Error::Output));
 }
 
 /// The device verifies each signature and final script that a request already carries

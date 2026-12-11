@@ -170,13 +170,14 @@ impl Request {
         // The review shows the transparent outputs and the fee, which must balance every
         // pool's value. A request that moves value into or out of a shielded pool, or
         // removes it from circulation (ZIP 233), would spend more than the screen shows.
+        // `parse_on_device` checks the balance only once `tx_modifiable` is zero, so it is
+        // checked here before the screen shows the fee. No request from the wallet carries a
+        // Sapling or an Orchard bundle, so one is refused even when its value nets to zero.
         pczt.check_value_balance().map_err(|_| Error::Envelope)?;
-        let moves = |balance: Result<ZatBalance, wallet_pczt::v3::Error>| {
-            balance.map_or(true, |balance| balance != ZatBalance::zero())
-        };
-        if moves(pczt.sapling_value_balance())
-            || moves(pczt.orchard_value_balance())
-            || moves(pczt.ironwood_value_balance())
+        if pczt.has_sapling_or_orchard()
+            || pczt
+                .ironwood_value_balance()
+                .map_or(true, |balance| balance != ZatBalance::zero())
             || pczt.global().zip233_amount() != 0
         {
             return Err(Error::Output);
