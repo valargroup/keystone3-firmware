@@ -119,8 +119,7 @@ mod tests {
         }
     }
 
-    /// The wallet's vectors have no Mainnet rows while it refuses Mainnet keys. This key
-    /// comes from its derivation with that refusal skipped.
+    /// The wallet's Mainnet derivation gives this key.
     #[test]
     fn derives_mainnet_keys_like_the_wallet() {
         let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
