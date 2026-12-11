@@ -6377,16 +6377,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zpq-sha2-160"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79d4796a80cd85fe8dc4621fd21f827728e1b2853963a39df17b8767211ff517"
-dependencies = [
- "sha2 0.10.9",
- "zeroize",
-]
-
-[[package]]
 name = "zune-inflate"
 version = "0.2.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
