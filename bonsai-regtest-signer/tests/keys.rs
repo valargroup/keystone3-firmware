@@ -44,6 +44,14 @@ fn refuses_another_seed_and_bad_ranges() {
         Err(Error::Key)
     );
     assert_eq!(request(u32::MAX, 1).check(&wallet), Err(Error::Key));
+    let mainnet = KeyRequest {
+        network: Network::Main,
+        ..request(0, 1)
+    };
+    assert_eq!(mainnet.check(&wallet), Err(Error::Key));
+    let last = (1 << 31) - 2;
+    assert_eq!(request(last, 1).check(&wallet), Ok(()));
+    assert_eq!(request(last, 2).check(&wallet), Err(Error::Key));
     let mut bytes = request(0, 1).encode();
     bytes.push(0);
     assert!(KeyRequest::decode(&bytes).is_err());

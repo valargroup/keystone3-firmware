@@ -43,6 +43,21 @@ pub fn provision(
     ))
 }
 
+/// Checks the supported network, account and receiver index before seed derivation.
+pub fn check_key_origin(
+    network: NetworkType,
+    account: u32,
+    index: u32,
+) -> Result<(), DerivationError> {
+    if network == NetworkType::Main {
+        return Err(DerivationError::Mainnet);
+    }
+    if account >= (1 << 31) || index >= (1 << 31) - 1 {
+        return Err(DerivationError::Origin);
+    }
+    Ok(())
+}
+
 /// Derives the private key the device signs with, as the software wallet's provisional
 /// derivation does: ZIP 32 registered key derivation at `333' / coin_type' / account' /
 /// scope' / index'[scheme, profile]`, in the external scope 0. The network enters only
@@ -54,12 +69,7 @@ pub fn derive_regular_key(
     account: u32,
     index: u32,
 ) -> Result<SigningKey, DerivationError> {
-    if network == NetworkType::Main {
-        return Err(DerivationError::Mainnet);
-    }
-    if account >= (1 << 31) || index >= (1 << 31) - 1 {
-        return Err(DerivationError::Origin);
-    }
+    check_key_origin(network, account, index)?;
     let path = [
         PathElement::new(ChildIndex::hardened(network.coin_type()), &[]),
         PathElement::new(ChildIndex::hardened(account), &[]),

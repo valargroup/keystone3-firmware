@@ -463,18 +463,17 @@ impl KeyRequest {
         encode(self, Self::MAGIC)
     }
 
-    /// Checks the request against the fingerprint of the device's seed, without the seed.
+    /// Checks the wallet fingerprint and the requested receiver range without the seed.
     pub fn check(&self, wallet: &[u8; 32]) -> Result<(), Error> {
         if self.seed_fingerprint != *wallet {
             return Err(Error::Wallet);
         }
-        if self.count == 0
-            || self.count > Self::MAX_KEYS
-            || self.start.checked_add(self.count).is_none()
-        {
+        if !(1..=Self::MAX_KEYS).contains(&self.count) {
             return Err(Error::Key);
         }
-        Ok(())
+        let last = self.start.checked_add(self.count - 1).ok_or(Error::Key)?;
+        app_zcash_bonsai::check_key_origin(self.network.into(), self.account, last)
+            .map_err(|_| Error::Key)
     }
 
     /// Derives the requested public keys once the seed is unlocked, and returns the
