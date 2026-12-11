@@ -24,6 +24,12 @@ use transparent::{address::TransparentAddress, pq::ParameterSet};
 use wallet_pczt::v3::{BonsaiSigningError, LegacySigningError, Pczt};
 use zip32::fingerprint::SeedFingerprint;
 
+/// The reply capacity the firmware passes to [`Request::review`]. A signed reply leaves
+/// the device as an animated QR, so only its scan time bounds it, unlike a request, which
+/// arrives under the device's 32 KiB scan budget for a `zcash-pczt` UR. 64 KiB fits a
+/// payment of 8 PQ coins.
+pub const REPLY_CAPACITY: usize = 64 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Capacity,

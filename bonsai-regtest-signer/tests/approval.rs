@@ -3,7 +3,9 @@
 //! output commitments and ZIP 333 keys. Its disposable seed starts with 110 as a little-endian u32, followed
 //! by 28 bytes of decimal 42.
 use core::convert::Infallible;
-use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Network, Request};
+use keystone_bonsai_regtest_signer::{
+    Change, Error, LegacyKey, LegacyKeys, Network, REPLY_CAPACITY, Request,
+};
 use orchard::{
     Anchor,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -622,6 +624,18 @@ fn reserves_an_upper_bound_for_legacy_signatures() {
     let review = |capacity| request.clone().review(&wallet(), capacity).map(|_| ());
     assert_eq!(review(bound), Ok(()));
     assert_eq!(review(bound - 1), Err(Error::Capacity));
+}
+
+/// The firmware's reply capacity holds a payment of 8 PQ coins and refuses one of 9.
+#[test]
+fn reply_capacity_fits_eight_pq_coins() {
+    let review = |coins| {
+        payment_spending(coins, false)
+            .review(&wallet(), REPLY_CAPACITY)
+            .map(|_| ())
+    };
+    assert_eq!(review(8), Ok(()));
+    assert_eq!(review(9), Err(Error::Capacity));
 }
 
 /// The firmware's keys, counting the signatures they make.

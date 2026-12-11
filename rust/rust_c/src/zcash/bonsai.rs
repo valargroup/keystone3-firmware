@@ -11,11 +11,10 @@ use app_zcash::{
     pczt::structs::{ParsedPczt, ParsedTo, ParsedTransparent},
 };
 use bitcoin::secp256k1::{Message, Secp256k1};
-use keystone_bonsai_regtest_signer::{Error, KeyRequest, LegacyKeys, Request, Reviewed};
+use keystone_bonsai_regtest_signer::{
+    Error, KeyRequest, LegacyKeys, Request, Reviewed, REPLY_CAPACITY,
+};
 use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
-
-/// The CBOR budget of a `zcash-pczt` UR, which bounds both the request and the reply.
-const TRANSPORT_CAPACITY: usize = 32 * 1024;
 
 /// Whether a `zcash-pczt` payload is a Bonsai request rather than a PCZT.
 pub(super) fn handles(data: &[u8]) -> bool {
@@ -114,7 +113,7 @@ fn review(data: &[u8], wallet: &[u8; 32], account: u32) -> Result<Reviewed, Zcas
     if request.account != account {
         return Err(refused(Error::Key));
     }
-    request.review(wallet, TRANSPORT_CAPACITY).map_err(refused)
+    request.review(wallet, REPLY_CAPACITY).map_err(refused)
 }
 
 /// Decodes a key request and checks it for `account`.
