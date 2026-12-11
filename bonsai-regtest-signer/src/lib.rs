@@ -134,7 +134,7 @@ impl Request {
     /// Checks the request against the device's wallet and computes what the screen shows,
     /// without the seed. `wallet` is the fingerprint of the device's seed. It verifies
     /// each PQ signature and final script that the request already carries, and refuses a
-    /// PQ input that waits for a signature unless its coin commits to a single key.
+    /// PQ input without a final script unless its coin commits to a single key.
     /// Ownership of the inputs and the change is checked when signing. The device doesn't
     /// check the spent coins: every v7 digest commits to them, so a signature over a
     /// misstated coin doesn't verify.
@@ -181,19 +181,18 @@ impl Request {
         // Sapling or an Orchard bundle, so one is refused even when its value nets to zero.
         pczt.check_value_balance().map_err(|_| Error::Envelope)?;
         if pczt.has_sapling_or_orchard()
-            || pczt
-                .ironwood_value_balance()
-                .map_or(true, |balance| balance != ZatBalance::zero())
+            || moves_ironwood(&pczt)
             || pczt.global().zip233_amount() != 0
         {
             return Err(Error::Output);
         }
         // The device holds single keys only, so it refuses before review a coin that needs
-        // another kind of spend.
+        // another kind of spend. A threshold coin that already carries a cosigner's
+        // signature still waits for more, so only a final script exempts an input.
         if pq
             .inputs()
             .iter()
-            .any(|input| waits(input) && input.single_key_public_key().is_none())
+            .any(|input| input.input_script().is_none() && input.single_key_public_key().is_none())
         {
             return Err(Error::Key);
         }
@@ -377,6 +376,17 @@ impl Reviewed {
         }
         Ok(reply)
     }
+}
+
+/// Whether `pczt` moves value through Ironwood. The review shows no Ironwood action, so the
+/// device refuses a funded one even when the spends and outputs net to zero. Zero-value
+/// padding moves nothing and passes.
+fn moves_ironwood(pczt: &Pczt) -> bool {
+    pczt.ironwood_value_balance()
+        .map_or(true, |balance| balance != ZatBalance::zero())
+        || pczt
+            .ironwood_outputs()
+            .map_or(true, |outputs| !outputs.is_empty())
 }
 
 /// Whether `input` waits for a signature: it carries neither a signature nor a final

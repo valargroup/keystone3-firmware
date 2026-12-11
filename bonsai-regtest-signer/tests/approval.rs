@@ -7,13 +7,17 @@ use keystone_bonsai_regtest_signer::{
     Change, Error, LegacyKey, LegacyKeys, Network, REPLY_CAPACITY, Request,
 };
 use orchard::{
-    Anchor,
+    Anchor, NOTE_COMMITMENT_TREE_DEPTH, Note, NoteVersion,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
+    note::{ExtractedNoteCommitment, RandomSeed, Rho},
+    tree::{MerkleHashOrchard, MerklePath},
+    value::NoteValue,
 };
 use primitives::transaction::{
     Authorized, Transaction, TransactionData, TxVersion,
     builder::{BuildConfig, Builder, BundlePadding},
     fees::zip317,
+    v7::PqTxOut,
 };
 use protocol::{
     consensus::{BlockHeight, BranchId, NetworkType},
@@ -27,7 +31,7 @@ use transparent::{
     address::TransparentAddress,
     bundle::{self, OutPoint, TxOut},
     keys::{AccountPrivKey, NonHardenedChildIndex},
-    pq::{ParameterSet, output::PqOutput},
+    pq::{ParameterSet, output::PqOutput, threshold::Threshold},
 };
 use wallet_pczt::v3::Pczt;
 use zcash_script::script::Code;
@@ -501,6 +505,128 @@ fn refuses_an_orchard_bundle_that_moves_no_value() {
         ..payment()
     };
     assert_eq!(sign(&request, 1 << 20), Err(Error::Output));
+}
+
+/// The review shows no Ironwood action, so the device refuses an Ironwood spend and payment
+/// that net to zero beside its own coin.
+#[test]
+fn refuses_a_funded_ironwood_transfer_that_nets_to_zero() {
+    let fvk = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap());
+    let recipient = fvk.address(Diversifier::from_bytes([0; 11]), Scope::External);
+    let rho = Rho::from_bytes(&[0; 32]).unwrap();
+    let note = (0..=u8::MAX)
+        .find_map(|byte| {
+            let rseed = RandomSeed::from_bytes([byte; 32], &rho).into_option()?;
+            Note::from_parts(
+                recipient,
+                NoteValue::from_raw(100_000),
+                rho,
+                rseed,
+                NoteVersion::V3,
+            )
+            .into_option()
+        })
+        .unwrap();
+    let path = MerklePath::from_parts(
+        0,
+        [MerkleHashOrchard::from_bytes(&[0; 32]).unwrap(); NOTE_COMMITMENT_TREE_DEPTH],
+    );
+    let anchor = path.root(ExtractedNoteCommitment::from(note.commitment()));
+    let build = |value| {
+        let mut builder = builder(None, Some(anchor));
+        spend_fixture_coin(&mut builder);
+        builder
+            .add_ironwood_spend::<Infallible>(fvk.clone(), note, path.clone())
+            .unwrap();
+        builder
+            .add_ironwood_output::<Infallible>(
+                None,
+                recipient,
+                Zatoshis::const_from_u64(100_000),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        builder
+            .add_transparent_output(&TransparentAddress::PublicKeyHash([0; 20]), value)
+            .unwrap();
+        builder
+    };
+    let rule = zip317::FeeRule::standard();
+    let fee = build(Zatoshis::const_from_u64(1)).get_fee(&rule).unwrap();
+    let value = spend_fixture_coin(&mut builder(None, None));
+    let parts = build((value - fee).unwrap())
+        .build_for_pczt(UnwrapErr(SysRng), &rule)
+        .unwrap()
+        .pczt_parts;
+    let pczt = Pczt::from_parts(parts, TARGET).unwrap();
+    assert_eq!(pczt.ironwood_value_balance().unwrap(), ZatBalance::zero());
+    let request = Request {
+        envelope: pczt.serialize(),
+        change: None,
+        ..payment()
+    };
+    assert_eq!(sign(&request, 1 << 20), Err(Error::Output));
+}
+
+/// A threshold coin that names the device's key and already carries a cosigner's signature
+/// still waits for the device's. The device signs single keys only, so it refuses the
+/// request even when an ordinary coin of the same key has it derive that key.
+#[test]
+fn refuses_a_partly_signed_threshold_coin() {
+    let fixture = Pczt::parse(REQUEST, &network(), TARGET).unwrap();
+    let coin = &fixture.pq_transparent().inputs()[0];
+    let device = receiver(0).public_key;
+    let cosigner =
+        app_zcash_bonsai::derive_regular_key(&seed(), NetworkType::Regtest, 0, 1).unwrap();
+    let threshold = Threshold::sorted(
+        ParameterSet::Bonsai,
+        2,
+        [&device[..], &cosigner.public_key()[..]],
+    )
+    .unwrap();
+    let build = |value| {
+        let mut builder = builder(None, None);
+        spend_fixture_coin(&mut builder);
+        builder
+            .add_transparent_pq_threshold_input::<Infallible>(
+                &threshold,
+                OutPoint::new(*coin.prevout_txid().as_ref(), coin.prevout_index() + 1),
+                PqTxOut::new(
+                    coin.coin().value(),
+                    ParameterSet::Bonsai,
+                    threshold.commitment(),
+                ),
+            )
+            .unwrap();
+        builder
+            .add_transparent_output(&TransparentAddress::PublicKeyHash([0; 20]), value)
+            .unwrap();
+        builder
+    };
+    let rule = zip317::FeeRule::standard();
+    let fee = build(Zatoshis::const_from_u64(1)).get_fee(&rule).unwrap();
+    let total = (coin.coin().value() + coin.coin().value()).unwrap();
+    let parts = build((total - fee).unwrap())
+        .build_for_pczt(UnwrapErr(SysRng), &rule)
+        .unwrap()
+        .pczt_parts;
+    let mut pczt = Pczt::from_parts(parts, TARGET).unwrap();
+    pczt.sign_bonsai(|request| {
+        Ok::<_, Infallible>((request.public_key() == cosigner.public_key()).then(|| {
+            cosigner
+                .sign(request.digest(), request.signing_context())
+                .unwrap()
+                .to_vec()
+        }))
+    })
+    .unwrap();
+    let request = Request {
+        envelope: pczt.serialize(),
+        pq_keys: vec![0, 0],
+        change: None,
+        ..payment()
+    };
+    assert_eq!(sign(&request, 1 << 20), Err(Error::Key));
 }
 
 /// The device verifies each signature and final script that a request already carries
