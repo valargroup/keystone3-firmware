@@ -888,7 +888,7 @@ dependencies = [
 [[package]]
 name = "zakura-pczt"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=80f184cab63fe23ffcb916edb2a4e5e8498eadd7#80f184cab63fe23ffcb916edb2a4e5e8498eadd7"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=03ec5e85f21878f7fd43977be93e6fcf0972119c#03ec5e85f21878f7fd43977be93e6fcf0972119c"
 dependencies = [
  "getset",
  "postcard",

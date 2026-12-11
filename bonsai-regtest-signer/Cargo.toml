@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 [workspace]
 [dependencies]
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "80f184cab63fe23ffcb916edb2a4e5e8498eadd7", default-features = false, features = ["v3-signer"] }
+wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "03ec5e85f21878f7fd43977be93e6fcf0972119c", default-features = false, features = ["v3-signer"] }
 app_zcash_bonsai = { path = "../rust/apps/zcash_bonsai" }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.8", default-features = false, features = ["backend-halo2"] }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false }
@@ -20,7 +20,7 @@ zcash_script = { package = "zakura-zcash-script", version = "=0.0.4-alpha.8", de
 orchard = { package = "zakura-orchard", version = "=7.0.0-alpha.8", default-features = false }
 rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
 # The tests play the wallet's roles and stand in for the firmware's legacy keys.
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "80f184cab63fe23ffcb916edb2a4e5e8498eadd7", default-features = false, features = ["v3"] }
+wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "03ec5e85f21878f7fd43977be93e6fcf0972119c", default-features = false, features = ["v3"] }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.8", default-features = false, features = ["backend-halo2", "non-standard-fees", "transparent-inputs"] }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false, features = ["transparent-inputs"] }
 protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.8", default-features = false, features = ["local-consensus"] }
