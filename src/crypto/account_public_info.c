@@ -564,8 +564,8 @@ static const ChainItem_t g_chainTable[] = {
     //a redpallas key with path M/32'/133'/x'
     //but we use 32 to identify it for now
 #ifdef FEATURE_BONSAI_REGTEST
-    // A Bonsai Regtest build exports its account at the Regtest coin type.
-    {ZCASH_UFVK_ENCRYPTED_0,          ZCASH_UFVK_ENCRYPTED, "zcash_ufvk_0",      "M/32'/1'/0'"      },
+    // A distinct cache name forces regeneration when switching networks.
+    {ZCASH_UFVK_ENCRYPTED_0,          ZCASH_UFVK_ENCRYPTED, "zcash_regtest_ufvk_0", "M/32'/1'/0'"   },
 #else
     {ZCASH_UFVK_ENCRYPTED_0,          ZCASH_UFVK_ENCRYPTED, "zcash_ufvk_0",      "M/32'/133'/0'"    },
 #endif
@@ -860,7 +860,6 @@ int32_t AccountPublicInfoReadFromFlash(uint8_t accountIndex, uint32_t addr)
     CLEAR_ARRAY(hash);
     if (GetPublicKeyFromJsonString(jsonString) == false) {
         printf("GetPublicKeyFromJsonString false, need regenerate\r\n");
-        printf("err jsonString=%s\r\n", jsonString);
         ret = ERR_GENERAL_FAIL;
     }
 
