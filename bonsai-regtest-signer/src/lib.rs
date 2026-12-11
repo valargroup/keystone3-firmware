@@ -361,10 +361,11 @@ impl Reviewed {
                 if request.public_key() != key.public_key() {
                     return Err(Error::Key);
                 }
-                let signature = key
-                    .sign(request.digest(), request.signing_context())
-                    .map_err(|_| Error::Signing)?;
-                Ok(Some(signature.to_vec()))
+                // Borrow to keep just one copy of the 7.8 KB signature on the 44 KiB signing stack.
+                match &key.sign(request.digest(), request.signing_context()) {
+                    Ok(signature) => Ok(Some(signature.to_vec())),
+                    Err(_) => Err(Error::Signing),
+                }
             })
             .map_err(|e| match e {
                 BonsaiSigningError::Signing(SignerError::Signer(e)) => e,
