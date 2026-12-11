@@ -1,6 +1,6 @@
 //! Host acceptance adapter for the wallet's disposable live-chain fixture.
 //! The only seed this program can use is the public test vector keyed by starting height.
-use keystone_bonsai_regtest_signer::{Change, LegacyKeys, Request};
+use keystone_bonsai_regtest_signer::{Change, LegacyKeys, Network, Request};
 use std::{fs, path::PathBuf};
 use zip32::fingerprint::SeedFingerprint;
 
@@ -31,6 +31,7 @@ fn main() {
     let request = fs::read(dir.join("request.pczt")).unwrap();
     let payment = Request {
         envelope: request,
+        network: Network::Regtest,
         seed_fingerprint: wallet,
         account: 0,
         legacy_keys: vec![],
@@ -45,13 +46,13 @@ fn main() {
         .expect("the device policy must accept the declared Regtest payment");
     let review = reviewed.review();
     assert!(
-        review.fee_zat == 53_000
+        review.fee_zat == 50_000
             && review.outputs.len() == 2
             && review.outputs[0].address == "tmLPctKo9j49rtCSKpwEBpLBeykiTGomGQs"
             && review.outputs[0].amount_zat == 100_000
             && !review.outputs[0].change
             && review.outputs[1].change
-            && review.outputs[1].amount_zat == 3_847_000
+            && review.outputs[1].amount_zat == 3_850_000
     );
     let response = reviewed
         .sign(&seed, &mut NoLegacyKeys)

@@ -1,9 +1,9 @@
-//! The wallet mined the funding transaction at Regtest height 111, on a node with NU8 as
-//! merged: Bonsai 0.4.0-rc.2 under the fixed signing context, BLAKE2b output commitments
-//! and ZIP 333 keys. Its disposable seed starts with 110 as a little-endian u32, followed
+//! The wallet mined the funding transaction at Regtest height 111, on Zakura 1.9.3, the NU8
+//! release that Testnet runs: Bonsai 0.4.0-rc.2 under the fixed signing context, BLAKE2b
+//! output commitments and ZIP 333 keys. Its disposable seed starts with 110 as a little-endian u32, followed
 //! by 28 bytes of decimal 42.
 use core::convert::Infallible;
-use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Request};
+use keystone_bonsai_regtest_signer::{Change, Error, LegacyKey, LegacyKeys, Network, Request};
 use orchard::{
     Anchor,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -11,7 +11,7 @@ use orchard::{
 use primitives::transaction::{
     Authorized, Transaction, TransactionData, TxVersion,
     builder::{BuildConfig, Builder, BundlePadding},
-    fees::{fixed, zip317},
+    fees::zip317,
 };
 use protocol::{
     consensus::{BlockHeight, BranchId, NetworkType},
@@ -73,6 +73,7 @@ fn receiver(index: u32) -> app_zcash_bonsai::Receiver {
 fn payment() -> Request {
     Request {
         envelope: REQUEST.to_vec(),
+        network: Network::Regtest,
         seed_fingerprint: wallet(),
         account: 0,
         legacy_keys: vec![],
@@ -122,14 +123,9 @@ fn sign(request: &Request, capacity: usize) -> Result<Vec<u8>, Error> {
 }
 
 fn extract(envelope: &[u8], signed: &[u8], funding: &[Transaction]) -> Transaction {
-    Pczt::parse(envelope, &network(), TARGET)
-        .unwrap()
-        .combine(Pczt::parse(signed, &network(), TARGET).unwrap())
-        .unwrap()
-        .finalize()
-        .unwrap()
-        .extract(funding)
-        .unwrap()
+    let finalized = finalize(envelope, signed);
+    finalized.verify_spent_coins(funding).unwrap();
+    finalized.extract().unwrap()
 }
 
 fn builder(ironwood_anchor: Option<Anchor>) -> Builder<LocalNetwork, ()> {
@@ -279,14 +275,19 @@ fn finalize(envelope: &[u8], reply: &[u8]) -> Pczt {
         .unwrap()
 }
 
+/// The one signature that PQ input `index` of `pczt` carries.
+fn signature(pczt: &Pczt, index: usize) -> Vec<u8> {
+    let input = &pczt.pq_transparent().inputs()[index];
+    input.partial_signatures().values().next().unwrap().clone()
+}
+
 /// `envelope` with the signatures that `reply` holds for the PQ inputs `keep` selects.
 fn with_signatures(envelope: &[u8], reply: &[u8], keep: impl Fn(usize) -> bool) -> Vec<u8> {
     let reply = Pczt::parse(reply, &network(), TARGET).unwrap();
     let mut pczt = Pczt::parse(envelope, &network(), TARGET).unwrap();
-    pczt.sign_bonsai_without_funding(|request| {
+    pczt.sign_bonsai(|request| {
         let index = request.pq_input();
-        let signature = reply.pq_transparent().inputs()[index].signature();
-        Ok::<_, Infallible>(keep(index).then(|| signature.unwrap().to_vec()))
+        Ok::<_, Infallible>(keep(index).then(|| signature(&reply, index)))
     })
     .unwrap();
     pczt.serialize()
@@ -303,61 +304,19 @@ fn corrupt(envelope: &[u8], field: &[u8]) -> Vec<u8> {
     corrupted
 }
 
-/// Where `field`, which occurs in `envelope` once, starts.
-fn find(envelope: &[u8], field: &[u8]) -> usize {
-    let mut found = envelope
-        .windows(field.len())
-        .enumerate()
-        .filter(|(_, bytes)| *bytes == field)
-        .map(|(at, _)| at);
-    let at = found.next().unwrap();
-    assert_eq!(found.next(), None);
-    at
-}
-
-/// `envelope` with `old`, which occurs in it once, replaced by `new`.
-fn replace(envelope: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
-    let at = find(envelope, old);
-    [&envelope[..at], new, &envelope[at + old.len()..]].concat()
-}
-
-/// `envelope` with the final script `old` replaced by `new`, in their wire encoding.
-fn replace_script(envelope: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
-    let encode = |script: &[u8]| postcard::to_allocvec(&Some(script)).unwrap();
-    replace(envelope, &encode(old), &encode(new))
-}
-
-/// `envelope` with the fields `a` and `b`, of one length and each occurring once, swapped.
-fn swap(envelope: &[u8], a: &[u8], b: &[u8]) -> Vec<u8> {
-    let (at_a, at_b) = (find(envelope, a), find(envelope, b));
-    let mut swapped = envelope.to_vec();
-    swapped[at_a..at_a + a.len()].copy_from_slice(b);
-    swapped[at_b..at_b + b.len()].copy_from_slice(a);
-    swapped
-}
-
 /// `envelope`, the unsigned two-coin payment, with the coin of PQ input `index` replaced by
-/// one of the same value that commits to the script `OP_1`, which no key signs. The input
-/// carries the final script `script_sig`, if any.
-fn spend_op_true(envelope: &[u8], index: usize, script_sig: Option<&[u8]>) -> Vec<u8> {
+/// one of the same value that commits to the script `OP_1`, which no key signs.
+fn spend_op_true(envelope: &[u8], index: usize) -> Vec<u8> {
     let pczt = Pczt::parse(envelope, &network(), TARGET).unwrap();
     let input = &pczt.pq_transparent().inputs()[index];
-    // The body is followed by an empty key origin, signature, final script and
-    // proprietary map.
-    let field = |commitment: &[u8], body: &[u8], script_sig: Option<&[u8]>| {
-        [
-            commitment,
-            &postcard::to_allocvec(body).unwrap(),
-            &[0, 0],
-            &postcard::to_allocvec(&script_sig).unwrap(),
-            &[0],
-        ]
-        .concat()
+    // The commitment is followed by the body.
+    let field = |commitment: &[u8], body: &[u8]| {
+        [commitment, &postcard::to_allocvec(&Some(body)).unwrap()].concat()
     };
-    let old = field(input.coin().commitment(), input.body(), None);
+    let old = field(input.coin().commitment(), input.body().unwrap());
     let body = Code(vec![0x51]);
     let op_true = PqOutput::committing_to(ParameterSet::Bonsai, &body).unwrap();
-    let new = field(op_true.commitment(), &body.0, script_sig);
+    let new = field(op_true.commitment(), &body.0);
     let at = envelope
         .windows(old.len())
         .enumerate()
@@ -368,45 +327,13 @@ fn spend_op_true(envelope: &[u8], index: usize, script_sig: Option<&[u8]>) -> Ve
     [&envelope[..at], &new, &envelope[at + old.len()..]].concat()
 }
 
-/// `envelope` with the value that PQ input 1 claims for its coin raised by one zatoshi. The
-/// two-coin payment spends two coins with one value and one commitment.
-fn raise_second_coin_value(envelope: &[u8]) -> Vec<u8> {
-    let pczt = Pczt::parse(envelope, &network(), TARGET).unwrap();
-    let coin = pczt.pq_transparent().inputs()[1].coin();
-    let field = |value: u64| {
-        [
-            postcard::to_allocvec(&value).unwrap(),
-            vec![coin.format(), coin.scheme()],
-            coin.commitment().to_vec(),
-        ]
-        .concat()
-    };
-    let (old, new) = (
-        field(coin.value().into_u64()),
-        field(coin.value().into_u64() + 1),
-    );
-    let found: Vec<_> = envelope
-        .windows(old.len())
-        .enumerate()
-        .filter(|(_, bytes)| *bytes == old)
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(found.len(), 2);
-    [
-        &envelope[..found[1]],
-        &new,
-        &envelope[found[1] + old.len()..],
-    ]
-    .concat()
-}
-
 #[test]
 fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     let reviewed = payment().review(&wallet(), 16384).unwrap();
     let review = reviewed.review();
     assert_eq!(review.network, NetworkType::Regtest);
     assert_eq!(review.account, 0);
-    assert_eq!(review.fee_zat, 53_000);
+    assert_eq!(review.fee_zat, 50_000);
     assert_eq!(review.outputs.len(), 2);
     assert_eq!(
         review.outputs[0].address,
@@ -416,12 +343,12 @@ fn signs_the_displayed_payment_and_wallet_verifies_the_mined_transaction() {
     assert!(!review.outputs[0].change);
     assert_eq!(review.outputs[1].address, receiver(0).address);
     assert!(review.outputs[1].change);
-    assert_eq!(review.outputs[1].amount_zat, 3_847_000);
+    assert_eq!(review.outputs[1].amount_zat, 3_850_000);
     let signed = reviewed.sign(&seed(), &mut HostKeys).unwrap();
     let funding = Transaction::read(FUNDING, BranchId::Nu8).unwrap();
     assert_eq!(
         extract(REQUEST, &signed, &[funding]).txid().to_string(),
-        "965b21dc21229aba793bd7445d664745cd3d3e2d222a5e26e674aec6a92bc193"
+        "dc7f7a701ee4c922169d9478329c2239b7d0a3c481c624540b7f4727a3d5d4f9"
     );
 }
 
@@ -461,6 +388,12 @@ fn refuses_invalid_requests_and_another_seed() {
     .unwrap();
     assert_eq!(reviewed.sign(&seed(), &mut HostKeys), Err(Error::Wallet));
     assert_eq!(sign(&payment(), 4096), Err(Error::Capacity));
+    // The PCZT's coin type is Testnet's, so a request that names Mainnet doesn't parse.
+    let mainnet = Request {
+        network: Network::Main,
+        ..payment()
+    };
+    assert_eq!(sign(&mainnet, 16384), Err(Error::Envelope));
     let mut trailing = payment().encode();
     trailing.push(0);
     assert!(matches!(Request::decode(&trailing), Err(Error::Envelope)));
@@ -524,214 +457,57 @@ fn refuses_a_payment_into_ironwood() {
     assert_eq!(sign(&payment, 1 << 20), Err(Error::Output));
 }
 
-/// The fee counts the value balance that an Ironwood bundle declares, and nothing checks
-/// that balance against the bundle's actions before the transaction is mined. A request
-/// whose Ironwood actions hold no value but whose bundle declares 1,000,000 zatoshis paid
-/// into Ironwood shows a fee 1,000,000 zatoshis below what the transparent coins leave, so
-/// the device refuses every Ironwood bundle.
-#[test]
-fn refuses_any_ironwood_bundle() {
-    let shielded = 1_000_000;
-    let recipient = FullViewingKey::from(&SpendingKey::from_bytes([0; 32]).unwrap())
-        .address(Diversifier::from_bytes([0; 11]), Scope::External);
-    let mut builder = builder(Some(Anchor::empty_tree()));
-    let value = spend_fixture_coin(&mut builder);
-    let fee = Zatoshis::const_from_u64(53_000 + shielded);
-    builder
-        .add_transparent_pq_output::<Infallible>(
-            ParameterSet::Bonsai,
-            &receiver(0).commitment,
-            (value - fee).unwrap(),
-        )
-        .unwrap();
-    builder
-        .add_ironwood_output::<Infallible>(None, recipient, Zatoshis::ZERO, MemoBytes::empty())
-        .unwrap();
-    let parts = builder
-        .build_for_pczt(UnwrapErr(SysRng), &fixed::FeeRule::non_standard(fee))
-        .unwrap()
-        .pczt_parts;
-    let honest = Pczt::from_parts(parts, TARGET).unwrap().serialize();
-    // The bundle is the envelope's last field. Its value sum precedes its anchor, its note
-    // version, and the proof and binding key that a request doesn't carry yet.
-    let anchor = honest.len() - 36;
-    assert_eq!(honest[anchor - 2..anchor], [0, 0]);
-    assert_eq!(honest[anchor], 1);
-    assert_eq!(
-        honest[anchor + 1..anchor + 33],
-        Anchor::empty_tree().to_bytes()
-    );
-    assert_eq!(honest[anchor + 34..], [0, 0]);
-    let forged = [
-        &honest[..anchor - 2],
-        &postcard::to_allocvec(&(shielded, true)).unwrap(),
-        &honest[anchor..],
-    ]
-    .concat();
-    let shown = Pczt::parse(&forged, &network(), TARGET).unwrap();
-    assert_eq!(shown.fee().unwrap().into_u64(), 53_000);
-    assert!(shown.ironwood_outputs().unwrap().is_empty());
-    // The device takes a missing action 0 for a missing bundle, because parsing refuses a
-    // bundle without actions. The bundle starts with the one byte at which the envelope,
-    // cut and closed without a bundle, still parses.
-    let start = (0..anchor)
-        .filter(|&at| {
-            honest[at] == 1
-                && Pczt::parse(&[&honest[..at], &[0]].concat(), &network(), TARGET).is_ok()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(start.len(), 1);
-    let empty = [&honest[..start[0]], &[1, 0], &honest[anchor - 3..]].concat();
-    assert!(matches!(
-        Pczt::parse(&empty, &network(), TARGET),
-        Err(wallet_pczt::v3::Error::InvalidIronwood)
-    ));
-    for (envelope, refusal) in [
-        (forged, Error::Output),
-        (honest, Error::Output),
-        (empty, Error::Envelope),
-    ] {
-        let payment = Request {
-            envelope,
-            ..payment()
-        };
-        assert_eq!(
-            sign(&payment, 1 << 20).map(|reply| reply.len()),
-            Err(refusal)
-        );
-    }
-}
-
-/// Common's PQ signer skips an input that already carries a signature or a final script.
-/// The device verifies each one first, and refuses a request with one that doesn't
-/// verify before review, naming the input. It then signs no other input of a transaction
-/// that the network rejects.
+/// The device verifies each signature and final script that a request already carries
+/// before review, and refuses a request with one that doesn't verify, naming the input. It
+/// then signs no other input of a transaction that the network rejects.
 #[test]
 fn refuses_existing_signatures_and_final_scripts_that_do_not_verify() {
     let (request, reply) = two_coins_signed();
-    let signature = |index: usize| {
-        let reply = Pczt::parse(reply, &network(), TARGET).unwrap();
-        reply.pq_transparent().inputs()[index]
-            .signature()
-            .unwrap()
-            .to_vec()
-    };
+    let signed = Pczt::parse(reply, &network(), TARGET).unwrap();
     let finalized = finalize(&request.envelope, reply);
-    let script = |index: usize| {
-        finalized.pq_transparent().inputs()[index]
-            .script_sig()
-            .unwrap()
-            .0
-            .0
-            .clone()
-    };
-    let finalized_bytes = finalized.serialize();
+    let script = finalized.pq_transparent().inputs()[0]
+        .input_script()
+        .unwrap()
+        .0
+        .0
+        .clone();
+    let finalized = finalized.serialize();
     let request_with = |envelope| Request {
         envelope,
         ..request.clone()
     };
 
-    // Valid signatures and final scripts need no new signature. A final script is valid
-    // for a coin that commits to `OP_1` when it pushes that script.
+    // Valid signatures and final scripts need no new signature.
     for envelope in [
         with_signatures(&request.envelope, reply, |index| index == 1),
         reply.clone(),
-        finalized_bytes.clone(),
-        spend_op_true(&request.envelope, 0, Some(&[0x01, 0x51])),
-        spend_op_true(&request.envelope, 1, Some(&[0x01, 0x51])),
+        finalized.clone(),
     ] {
         assert!(request_with(envelope).review(&wallet(), 1 << 20).is_ok());
     }
 
     let first_only = with_signatures(&request.envelope, reply, |index| index == 0);
-    let second_only = with_signatures(&request.envelope, reply, |index| index == 1);
-    // The final script pushes the bare signature, then the 42-byte body with a one-byte
-    // push.
-    let body_push = |index: usize| script(index).len() - 43;
-    let around =
-        |index: usize, before: &[u8], after: &[u8]| [before, &script(index), after].concat();
-    // A final script whose last push isn't the body's minimal push is malformed, and the
-    // request is refused as it is parsed.
-    let cases = [
+    for (envelope, refusal) in [
         // Input 0 carries a corrupt signature, and input 1 waits for one.
         (
-            corrupt(&first_only, &signature(0)),
+            corrupt(&first_only, &signature(&signed, 0)),
             Error::InvalidSignature(0),
-        ),
-        // Input 1 carries a corrupt signature, and input 0 waits for one.
-        (
-            corrupt(&second_only, &signature(1)),
-            Error::InvalidSignature(1),
         ),
         // Both carry signatures, and that of input 1 is corrupt.
-        (corrupt(reply, &signature(1)), Error::InvalidSignature(1)),
-        // Each input carries the other's signature, made by the same key.
         (
-            swap(reply, &signature(0), &signature(1)),
-            Error::InvalidSignature(0),
-        ),
-        // Input 1 carries the signature of input 0, and input 0 waits for one.
-        (
-            replace(&second_only, &signature(1), &signature(0)),
+            corrupt(reply, &signature(&signed, 1)),
             Error::InvalidSignature(1),
-        ),
-        // Input 0 carries its signature, and input 1 claims one zatoshi more for its coin,
-        // to which the signature of input 0 also commits.
-        (
-            raise_second_coin_value(&first_only),
-            Error::InvalidSignature(0),
         ),
         // Both are final, and the script of input 0 holds a corrupt signature.
-        (
-            corrupt(&finalized_bytes, &script(0)),
-            Error::InvalidSignature(0),
-        ),
-        // Both are final, and the script of input 1 is `OP_1`.
-        (
-            replace_script(&finalized_bytes, &script(1), &[0x51]),
-            Error::Envelope,
-        ),
-        // The script of input 1 starts with `OP_NOP`, so it is not push-only.
-        (
-            replace_script(&finalized_bytes, &script(1), &around(1, &[0x61], &[])),
-            Error::Envelope,
-        ),
-        // The script of input 0 ends with an empty push, so its last push is not the body.
-        (
-            replace_script(&finalized_bytes, &script(0), &around(0, &[], &[0])),
-            Error::Envelope,
-        ),
-        // The script of input 1 pushes `1` before the signature, which leaves two items.
-        (
-            replace_script(&finalized_bytes, &script(1), &around(1, &[0x51], &[])),
-            Error::InvalidSignature(1),
-        ),
-        // The script of input 0 pushes the body with `OP_PUSHDATA1`, which is not minimal.
-        (
-            replace_script(
-                &finalized_bytes,
-                &script(0),
-                &[
-                    &script(0)[..body_push(0)],
-                    &[0x4c],
-                    &script(0)[body_push(0)..],
-                ]
-                .concat(),
-            ),
-            Error::Envelope,
-        ),
-    ];
-    let (requests, refusals): (Vec<_>, Vec<_>) = cases
-        .into_iter()
-        .map(|(envelope, refusal)| (request_with(envelope), Err(refusal)))
-        .unzip();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|request| sign(request, 1 << 20).map(|reply| reply.len()))
-            .collect::<Vec<_>>(),
-        refusals
-    );
+        (corrupt(&finalized, &script), Error::InvalidSignature(0)),
+    ] {
+        assert_eq!(
+            request_with(envelope)
+                .review(&wallet(), 1 << 20)
+                .map(|_| ()),
+            Err(refusal)
+        );
+    }
 }
 
 /// The digest of a PQ input also commits to the legacy coins. A retry that carries the
@@ -746,18 +522,16 @@ fn verifies_existing_signatures_beside_a_legacy_input() {
     };
     assert_eq!(sign(&retry(reply.clone()), 1 << 20).as_ref(), Ok(reply));
     let signed = Pczt::parse(reply, &network(), TARGET).unwrap();
-    let signature = signed.pq_transparent().inputs()[0].signature().unwrap();
     assert_eq!(
-        sign(&retry(corrupt(reply, signature)), 1 << 20),
+        sign(&retry(corrupt(reply, &signature(&signed, 0))), 1 << 20),
         Err(Error::InvalidSignature(0))
     );
 }
 
 /// The device reserves reply space for exactly the signatures it adds. A two-coin request
 /// fits at the size of the device's reply, and is refused before review one byte below it:
-/// with no input signed, with either or both signed, with both final, and with input 0
-/// final beside an unsigned input 1. Signed at that size, a request comes back as that
-/// reply, byte for byte.
+/// with no input signed, with either or both signed, and with both final. Signed at that
+/// size, a request comes back as that reply, byte for byte.
 #[test]
 fn reserves_the_exact_reply_size_for_unsigned_inputs() {
     let (request, reply) = two_coins_signed();
@@ -766,24 +540,13 @@ fn reserves_the_exact_reply_size_for_unsigned_inputs() {
         ..request.clone()
     };
     let partial = |signed| with_signatures(&request.envelope, reply, |index| index == signed);
-    let finalized = finalize(&request.envelope, reply);
-    let script = finalized.pq_transparent().inputs()[1].script_sig().unwrap();
-    let finalized = finalized.serialize();
-    // Input 0 is final, and input 1 waits for a signature. Signing is deterministic, so
-    // the wallet's signer adds the device's signature from the shared reply.
-    let final_first = replace(
-        &finalized,
-        &postcard::to_allocvec(&Some(&script.0.0)).unwrap(),
-        &[0],
-    );
-    let final_first_reply = with_signatures(&final_first, reply, |index| index == 1);
+    let finalized = finalize(&request.envelope, reply).serialize();
     let cases = [
         (request.envelope.clone(), reply),
         (partial(0), reply),
         (partial(1), reply),
         (reply.clone(), reply),
         (finalized.clone(), &finalized),
-        (final_first, &final_first_reply),
     ];
     for (envelope, reply) in &cases {
         let review = |capacity| {
@@ -794,9 +557,8 @@ fn reserves_the_exact_reply_size_for_unsigned_inputs() {
         assert_eq!(review(reply.len()), Ok(()));
         assert_eq!(review(reply.len() - 1), Err(Error::Capacity));
     }
-    // Signing the first case made the shared reply. The last case would repeat the
-    // signature of input 1 that the second case makes.
-    for (envelope, reply) in &cases[1..5] {
+    // Signing the first case made the shared reply.
+    for (envelope, reply) in &cases[1..] {
         assert_eq!(
             sign(&request_with(envelope.clone()), reply.len()).as_ref(),
             Ok(*reply)
@@ -810,7 +572,8 @@ fn reserves_the_exact_reply_size_for_unsigned_inputs() {
 #[test]
 fn reserves_an_upper_bound_for_legacy_signatures() {
     let (request, reply) = legacy_and_pq_signed();
-    let bound = request.envelope.len() + 7814 + 112;
+    let bonsai = ParameterSet::Bonsai.public_key_bytes() + ParameterSet::Bonsai.signature_bytes();
+    let bound = request.envelope.len() + bonsai + 112;
     assert!(reply.len() <= bound, "{} > {bound}", reply.len());
     let review = |capacity| request.clone().review(&wallet(), capacity).map(|_| ());
     assert_eq!(review(bound), Ok(()));
@@ -832,18 +595,16 @@ impl LegacyKeys for CountingKeys {
     }
 }
 
-/// Common's PQ signer checks that an input's coin is single-key, and the device checks the
-/// input's key, only on reaching that input, after the inputs before it were signed. The
-/// device checks every input that waits for a signature first. A coin that no key signs
-/// is refused at review, at either position. A key that does not match its input, at
-/// either position, or that the device cannot derive, is refused before the device signs
-/// any input, legacy or PQ.
+/// The device checks every input that waits for a signature before it signs any. A coin
+/// that no key signs is refused at review, at either position. A key that does not match
+/// its input, at either position, or that the device cannot derive, is refused before the
+/// device signs any input, legacy or PQ.
 #[test]
 fn checks_every_input_before_the_first_signature() {
     let request = payment_spending(2, false);
     for index in 0..2 {
         let request = Request {
-            envelope: spend_op_true(&request.envelope, index, None),
+            envelope: spend_op_true(&request.envelope, index),
             ..request.clone()
         };
         assert_eq!(

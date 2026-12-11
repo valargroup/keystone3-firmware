@@ -13,22 +13,15 @@ use alloc::{
     vec::Vec,
 };
 use app_zcash_bonsai::{Receiver, derive_regular_key};
-use primitives::transaction::{
-    Authorization, Authorized, TransactionData,
-    pq::pczt::{self as section, SignerError},
-    sighash::V7SignatureHashes,
-    v7::V7Fields,
-};
+use core::convert::Infallible;
+use primitives::transaction::pq::pczt::{self as section, SignerError};
 use protocol::{
-    consensus::{BranchId, NetworkConstants, NetworkType},
+    consensus::{NetworkConstants, NetworkType},
     value::ZatBalance,
 };
 use serde::{Deserialize, Serialize};
-use transparent::{address::TransparentAddress, bundle::EffectsOnly, pq::ParameterSet};
+use transparent::{address::TransparentAddress, pq::ParameterSet};
 use wallet_pczt::v3::{BonsaiSigningError, LegacySigningError, Pczt};
-use zcash_script::{
-    interpreter::CallbackTransactionSignatureChecker, script::Code, signature::HashType,
-};
 use zip32::fingerprint::SeedFingerprint;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,8 +68,11 @@ pub struct Change {
 /// by the postcard encoding of these fields, carried in a `zcash-pczt` UR.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
-    /// The PCZT version 3 to sign, which names the network it pays on.
+    /// The ZIP 374 PCZT v3 to sign.
     pub envelope: Vec<u8>,
+    /// The network the payment is on. The PCZT names only its coin type, which Testnet and
+    /// Regtest share.
+    pub network: Network,
     /// The ZIP 32 fingerprint of the seed the wallet built this payment for.
     pub seed_fingerprint: [u8; 32],
     pub account: u32,
@@ -133,15 +129,15 @@ impl Request {
     /// without the seed. `wallet` is the fingerprint of the device's seed. It verifies
     /// each PQ signature and final script that the request already carries, and refuses a
     /// PQ input that waits for a signature unless its coin commits to a single key.
-    /// Ownership of the inputs and the change is checked when signing. The device doesn't check the
-    /// spent coins: a signature over a misstated coin doesn't verify (see
-    /// [`Pczt::sign_bonsai_without_funding`]).
+    /// Ownership of the inputs and the change is checked when signing. The device doesn't
+    /// check the spent coins: every v7 digest commits to them, so a signature over a
+    /// misstated coin doesn't verify.
     pub fn review(self, wallet: &[u8; 32], transport_capacity: usize) -> Result<Reviewed, Error> {
         if self.seed_fingerprint != *wallet {
             return Err(Error::Wallet);
         }
-        let pczt = Pczt::parse_on_device(&self.envelope).map_err(|_| Error::Envelope)?;
-        let network = pczt.network();
+        let network = self.network.into();
+        let pczt = Pczt::parse_on_device(&self.envelope, network).map_err(|_| Error::Envelope)?;
         let pq = pczt.pq_transparent();
         let legacy = pczt.transparent();
         if self.legacy_keys.len() != legacy.inputs().len()
@@ -149,14 +145,14 @@ impl Request {
         {
             return Err(Error::Key);
         }
-        // Common's PQ signer skips an input that already has a bare signature or a final
+        // Common's PQ signer skips an input that already has a signature or a final
         // script, so only the others need reply space: exactly what their signatures add
         // to the reply's encoding. Legacy inputs are signed again, and each entry holds a
         // compressed public key, a DER signature and their length prefixes.
         let pq_signatures = pq
             .inputs()
             .iter()
-            .filter(|input| input.signature().is_none() && input.script_sig().is_none())
+            .filter(|input| waits(input))
             .try_fold(0usize, |n, input| {
                 n.checked_add(signature_reply_bytes(input.coin().parameters()))
             })
@@ -171,28 +167,42 @@ impl Request {
         if reply_bound > transport_capacity {
             return Err(Error::Capacity);
         }
-        // The review lists only transparent outputs. The fee counts the value balance that
-        // an Ironwood bundle declares, and nothing here checks that balance against the
-        // bundle's actions, so a request with any Ironwood bundle is refused. A parsed
-        // bundle has at least one action, so only a request without one has no action 0.
-        if !matches!(
-            pczt.ironwood_sighash(0),
-            Err(wallet_pczt::v3::Error::InvalidIndex)
-        ) {
+        // The review shows the transparent outputs and the fee, which must balance every
+        // pool's value. A request that moves value into or out of a shielded pool, or
+        // removes it from circulation (ZIP 233), would spend more than the screen shows.
+        pczt.check_value_balance().map_err(|_| Error::Envelope)?;
+        let moves = |balance: Result<ZatBalance, wallet_pczt::v3::Error>| {
+            balance.map_or(true, |balance| balance != ZatBalance::zero())
+        };
+        if moves(pczt.sapling_value_balance())
+            || moves(pczt.orchard_value_balance())
+            || moves(pczt.ironwood_value_balance())
+            || pczt.global().zip233_amount() != 0
+        {
             return Err(Error::Output);
         }
-        // Common's PQ signer skips an input that already carries a signature or a final
-        // script, so they are verified before any input is signed.
-        verify_existing_pq_spends(&pczt)?;
-        // Common's PQ signer checks that a coin is single-key only on reaching its input,
-        // after it signed the inputs before it, so each input that waits for a signature
-        // is checked first.
-        if pq.inputs().iter().any(|input| {
-            input.signature().is_none()
-                && input.script_sig().is_none()
-                && single_key(input).is_none()
-        }) {
+        // The device holds single keys only, so it refuses before review a coin that needs
+        // another kind of spend.
+        if pq
+            .inputs()
+            .iter()
+            .any(|input| waits(input) && input.single_key_public_key().is_none())
+        {
             return Err(Error::Key);
+        }
+        // Common's PQ signer verifies every signature and final script that the request
+        // carries before it signs. A dry run that holds no key does that before review. Only
+        // a retry carries any.
+        if pq.inputs().iter().any(|input| !waits(input)) {
+            Pczt::parse_on_device(&self.envelope, network)
+                .map_err(|_| Error::Envelope)?
+                .sign_bonsai(|_| Ok::<_, Infallible>(None))
+                .map_err(|e| match e {
+                    BonsaiSigningError::Signing(SignerError::InvalidExistingSignature(index)) => {
+                        Error::InvalidSignature(index)
+                    }
+                    _ => Error::Envelope,
+                })?;
         }
         let mut outputs = Vec::new();
         for out in legacy.outputs() {
@@ -275,7 +285,7 @@ impl Reviewed {
         let mut keys = Vec::new();
         let pq = self.pczt.pq_transparent();
         for (input, &index) in pq.inputs().iter().zip(&self.pq_keys) {
-            if input.signature().is_some() || input.script_sig().is_some() {
+            if !waits(input) {
                 continue;
             }
             let at = match keys.iter().position(|(derived, _)| *derived == index) {
@@ -287,7 +297,7 @@ impl Reviewed {
                     keys.len() - 1
                 }
             };
-            if single_key(input) != Some(&keys[at].1.public_key()[..]) {
+            if input.single_key_public_key() != Some(&keys[at].1.public_key()[..]) {
                 return Err(Error::Key);
             }
         }
@@ -335,7 +345,7 @@ impl Reviewed {
             })?;
         let pq_keys = &self.pq_keys;
         self.pczt
-            .sign_bonsai_without_funding(|request| {
+            .sign_bonsai(|request| {
                 let index = *pq_keys.get(request.pq_input()).ok_or(Error::Key)?;
                 let (_, key) = keys
                     .iter()
@@ -362,103 +372,17 @@ impl Reviewed {
     }
 }
 
-/// The public key of the single-key body that `input` spends, if it spends one. Common's PQ
-/// signer signs only such an input.
-fn single_key(input: &section::Input) -> Option<&[u8]> {
-    let body = input.body();
-    let key = body.get(1..body.len().checked_sub(1)?)?;
-    let single = transparent::pq::single_key::body(input.coin().parameters(), key).ok()?;
-    (single.0 == body).then_some(key)
+/// Whether `input` waits for a signature: it carries neither a signature nor a final
+/// script. The device signs single keys only, so one signature completes an input.
+fn waits(input: &section::Input) -> bool {
+    input.input_script().is_none() && input.partial_signatures().is_empty()
 }
 
-/// What a bare signature under `parameters` adds to its PQ input in the reply. The PCZT's
-/// wire input holds the signature as an optional byte string, so this is the postcard
-/// size of `Some(signature)` less that of `None`.
+/// What a signature under `parameters` adds to its PQ input in the reply. The wire input
+/// maps each public key to its signature as fixed-size arrays, and the map's one-byte
+/// length stays one byte, so a signature adds a public key and a signature.
 fn signature_reply_bytes(parameters: ParameterSet) -> usize {
-    let size = |signature: &Option<Vec<u8>>| {
-        postcard::serialize_with_flavor::<_, postcard::ser_flavors::Size, _>(
-            signature,
-            Default::default(),
-        )
-        .expect("a byte string always encodes")
-    };
-    size(&Some(alloc::vec![0; parameters.signature_bytes()])) - size(&None)
-}
-
-/// The effects of a transaction: what its signature digests commit to.
-struct Effects;
-impl Authorization for Effects {
-    type TransparentAuth = EffectsOnly;
-    // The device refuses shielded bundles before it computes any digest.
-    type SaplingAuth = <Authorized as Authorization>::SaplingAuth;
-    type OrchardAuth = <Authorized as Authorization>::OrchardAuth;
-}
-
-/// Verifies the signature or final script that each PQ input already carries, as the
-/// network does: the final script must reveal the coin's committed script, and that
-/// script must accept the signature under the input's digest and the signing context. A
-/// bare signature is checked in the final script that the Spend Finalizer writes for it. The request must carry no Ironwood bundle, so its digests commit to its
-/// transparent parts alone, and its transparent value pool delta is its fee.
-fn verify_existing_pq_spends(pczt: &Pczt) -> Result<(), Error> {
-    let pq = pczt.pq_transparent();
-    let carries =
-        |input: &section::Input| input.signature().is_some() || input.script_sig().is_some();
-    if !pq.inputs().iter().any(carries) {
-        return Ok(());
-    }
-    let fee = ZatBalance::from(pczt.fee().map_err(|_| Error::Envelope)?);
-    let mut fields = V7Fields::default();
-    fields.value_deltas.transparent = fee;
-    fields.value_deltas.fee = -fee;
-    let effects = TransactionData::<Effects>::from_parts_v7_with_pq(
-        BranchId::Nu8,
-        // Parsing refuses a nonzero lock time.
-        0,
-        pczt.expiry_height(),
-        pczt.transparent()
-            .extract_effects()
-            .map_err(|_| Error::Envelope)?,
-        None,
-        None,
-        None,
-        fields,
-        pq.extract_effects(),
-    )
-    .map_err(|_| Error::Envelope)?;
-    let digests = V7SignatureHashes::new(&effects, &pq.coins()).map_err(|_| Error::Envelope)?;
-    for (index, input) in pq.inputs().iter().enumerate() {
-        if !carries(input) {
-            continue;
-        }
-        let digest = *digests
-            .pq_signature_hash(index)
-            .map_err(|_| Error::Envelope)?
-            .as_ref();
-        let mut finalized = section::Bundle::parse(alloc::vec![input.clone()], Vec::new())
-            .map_err(|_| Error::Envelope)?;
-        finalized
-            .finalize_spends()
-            .map_err(|_| Error::InvalidSignature(index))?;
-        let script_sig = finalized.inputs()[0]
-            .script_sig()
-            .ok_or(Error::InvalidSignature(index))?;
-        let sighash = |_: &Code, _: &HashType| Some(digest);
-        let checker = CallbackTransactionSignatureChecker {
-            sighash: &sighash,
-            lock_time: 0,
-            is_final: input.sequence().is_none_or(|sequence| sequence == u32::MAX),
-        };
-        if !matches!(
-            input
-                .coin()
-                .pq_output()
-                .verify_spend(&script_sig.0.0, &checker),
-            Ok(true)
-        ) {
-            return Err(Error::InvalidSignature(index));
-        }
-    }
-    Ok(())
+    parameters.public_key_bytes() + parameters.signature_bytes()
 }
 
 /// The network a key request derives receivers for. Each network has its own keys.
