@@ -3,7 +3,7 @@ use std::env;
 fn main() {
     let mut config =
         cbindgen::Config::from_file("cbindgen.toml").expect("Failed to read cbindgen.toml");
-    let features: Vec<&str> = vec![
+    let mut features: Vec<&str> = vec![
         #[cfg(feature = "production-multi-coins")]
         "production-multi-coins",
         #[cfg(feature = "production-btc-only")]
@@ -80,8 +80,12 @@ fn main() {
         features.len() == 1,
         "Multiple build variants enabled: {features:?}"
     );
+    // Cargo can reuse a build without rewriting its header when the feature set changes.
+    if cfg!(feature = "bonsai-regtest") {
+        features.push("bonsai-regtest");
+    }
     let output_target = env::var("CBINDGEN_BINDINGS_TARGET")
-        .unwrap_or(format!("bindings/{}/librust_c.h", features[0]));
+        .unwrap_or_else(|_| format!("bindings/{}/librust_c.h", features.join(",")));
     config.parse.expand.features = Some(features.into_iter().map(|s| s.to_string()).collect());
 
     let builder = cbindgen::Builder::new();

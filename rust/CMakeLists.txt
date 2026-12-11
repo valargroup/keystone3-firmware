@@ -57,21 +57,18 @@ else()
     set(FEATURE_VARIANT "multi-coins")
 endif()
 
-set(FEATURE ${FEATURE_ENVIRONMENT}-${FEATURE_VARIANT})
+set(CARGO_FEATURES ${FEATURE_ENVIRONMENT}-${FEATURE_VARIANT})
+if(BONSAI_REGTEST)
+    set(CARGO_FEATURES ${CARGO_FEATURES},bonsai-regtest)
+endif()
 
-set(CBINDGEN_BINDINGS_TARGET ${RUST_C_DIR}/bindings/${FEATURE}/librust_c.h)
+set(CBINDGEN_BINDINGS_TARGET ${RUST_C_DIR}/bindings/${CARGO_FEATURES}/librust_c.h)
 set(COPY_BINDINGS_TARGET
     ${CMAKE_COMMAND} -E copy_if_different ${CBINDGEN_BINDINGS_TARGET} ${TARGET_PATH}
 )
 
 # compile rust lib
-set(CARGO_FLAG --release -p rust_c --no-default-features)
-set(CARGO_FEATURES ${FEATURE})
-# -DBONSAI_REGTEST=ON builds a Regtest device that signs Bonsai payments.
-if(BONSAI_REGTEST)
-    set(CARGO_FEATURES ${CARGO_FEATURES},bonsai-regtest)
-endif()
-set(CARGO_FLAG ${CARGO_FLAG} --features ${CARGO_FEATURES})
+set(CARGO_FLAG --release -p rust_c --no-default-features --features ${CARGO_FEATURES})
 if(CARGO_ARM_TARGET)
     set(CARGO_FLAG ${CARGO_FLAG} --target ${CARGO_ARM_TARGET})
     set(COPY_BUILD_TARGET
