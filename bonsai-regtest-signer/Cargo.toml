@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 [workspace]
 [dependencies]
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "58470740348d6b9a90cc222d5331fe61fcf62b88", default-features = false, features = ["v3-signer"] }
+wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "80f184cab63fe23ffcb916edb2a4e5e8498eadd7", default-features = false, features = ["v3-signer"] }
 app_zcash_bonsai = { path = "../rust/apps/zcash_bonsai" }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.8", default-features = false, features = ["backend-halo2"] }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false }
@@ -20,7 +20,7 @@ zcash_script = { package = "zakura-zcash-script", version = "=0.0.4-alpha.8", de
 orchard = { package = "zakura-orchard", version = "=7.0.0-alpha.8", default-features = false }
 rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
 # The tests play the wallet's roles and stand in for the firmware's legacy keys.
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "58470740348d6b9a90cc222d5331fe61fcf62b88", default-features = false, features = ["v3"] }
+wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "80f184cab63fe23ffcb916edb2a4e5e8498eadd7", default-features = false, features = ["v3"] }
 primitives = { package = "zakura-primitives", version = "=7.0.0-alpha.8", default-features = false, features = ["backend-halo2", "non-standard-fees", "transparent-inputs"] }
 transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8", default-features = false, features = ["transparent-inputs"] }
 protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.8", default-features = false, features = ["local-consensus"] }
@@ -28,19 +28,19 @@ secp256k1 = { version = "0.33", default-features = false, features = ["alloc"] }
 zip32-transparent = { package = "zip32", version = "0.2", default-features = false }
 
 [patch.crates-io]
-zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-orchard-legacy = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
-zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "950130bc38bb696d4c383935f0ac4ce2ce249be4" }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-bls12-381 = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-halo2-poseidon = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-jubjub = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-orchard-legacy = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-reddsa = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-redjubjub = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
+zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
