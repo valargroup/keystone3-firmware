@@ -145,4 +145,4 @@ zakura-sapling-crypto = { git = "https://github.com/zakura-core/common.git", rev
 zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
 zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
 zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "c5019da0691e9da47372cb8f94c1bde15d5b10f1" }
-zakura-pczt = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "bbcde5dbfa173da0514b763992c537d2a20ff18e" }
+zakura-pczt = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "4d3da87497708281c56bd3b846e523748b6b11a7" }
