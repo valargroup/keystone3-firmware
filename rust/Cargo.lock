@@ -5962,8 +5962,9 @@ dependencies = [
 
 [[package]]
 name = "zakura-pczt"
-version = "0.2.0-rc.7"
-source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=eea34c0c1a3a7bfdf05dfe455c2b9737e7187171#eea34c0c1a3a7bfdf05dfe455c2b9737e7187171"
+version = "0.2.0-rc.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ac875a022037ec430a20ac18f48aaff495377b451cf0b5ca4cb23f2492712e4"
 dependencies = [
  "getset",
  "postcard",

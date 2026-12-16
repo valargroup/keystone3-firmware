@@ -15,7 +15,7 @@ protocol = { package = "zakura-protocol", version = "=7.0.1-rc.3", default-featu
 rand_core = { version = "0.10", default-features = false }
 serde = { workspace = true }
 transparent = { package = "zakura-transparent", version = "=7.0.1-rc.3", default-features = false }
-wallet-pczt = { package = "zakura-pczt", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "eea34c0c1a3a7bfdf05dfe455c2b9737e7187171", default-features = false, features = ["v3-signer"] }
+wallet-pczt = { package = "zakura-pczt", version = "=0.2.0-rc.8", default-features = false, features = ["v3-signer"] }
 zeroize = { workspace = true }
 zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }
 
