@@ -10,8 +10,9 @@
 //!   and, in a second pass, evaluates the constraints on them. A coset of `H` is closed under
 //!   the next-row shift, so each row's successor is in the same buffer.
 //! - The FRI input is a random linear combination of the columns, so it is accumulated in
-//!   coefficient form one column at a time, then extended as a single polynomial.
-//! - Opened rows are recomputed by a third pass over the cosets once the queries are known.
+//!   coefficient form one column at a time.
+//! - Merkle trees keep only their upper levels. Once the queries are known, a last pass over
+//!   the cosets recomputes the opened rows and rebuilds the leaf blocks under them.
 //!
 //! Zero knowledge follows the usual recipe, and like Plonky3's `HidingFriPcs` it is unaudited:
 //! each trace column `t` is committed as `t + Z_H r` with `r` random of degree below the trace
@@ -19,31 +20,33 @@
 //! into the FRI input, and every Merkle leaf is salted. Masks come from a seeded ChaCha stream
 //! per column, regenerated on each pass rather than stored.
 //!
-//! Hashing and Fiat-Shamir use Poseidon2 over KoalaBear, and the FRI settings match Plonky3's
-//! `new_benchmark_zk`: blowup 4 over the masked degree, 100 queries and 16 bits of grinding.
+//! The FRI settings match Plonky3's `new_benchmark_zk`: blowup 4 over the masked degree, 100
+//! queries and 16 bits of grinding. The hash is Poseidon2 or BLAKE3; see [`Hasher`].
 
 use alloc::{vec, vec::Vec};
 use core::ops::{Add, Mul, Sub};
 
 use p3_air::{Air, AirBuilder, BaseAir, RowWindow};
+use p3_blake3::Blake3;
 use p3_challenger::{
     CanObserve, CanSampleBits, DuplexChallenger, FieldChallenger, GrindingChallenger,
+    HashChallenger, SerializingChallenger32,
 };
 use p3_field::extension::BinomialExtensionField;
 use p3_field::{
-    batch_multiplicative_inverse, BasedVectorSpace, Field, PrimeCharacteristicRing, TwoAdicField,
+    batch_multiplicative_inverse, BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField32,
+    TwoAdicField,
 };
 use p3_koala_bear::{default_koalabear_poseidon2_16, KoalaBear, Poseidon2KoalaBear};
-use p3_symmetric::Permutation;
+use p3_symmetric::{CryptographicHasher, Hash, Permutation};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub(crate) type Val = KoalaBear;
 pub(crate) type Ext = BinomialExtensionField<Val, 4>;
 type Perm = Poseidon2KoalaBear<16>;
-type Challenger = DuplexChallenger<Val, Perm, 16, 8>;
-type Digest = [Val; 8];
 type Salt = [Val; SALT];
 
 const SALT: usize = 4;
@@ -61,42 +64,161 @@ const CHUNKS: usize = 2 * MAX_DEGREE - 1;
 /// Base columns in the quotient commitment: each chunk and the FRI mask are degree-4 extension
 /// polynomials.
 const QUOTIENT_WIDTH: usize = 4 * (CHUNKS + 1);
+/// Merkle trees drop their bottom levels while the leaves queries rehash to rebuild them stay
+/// below `1 / 2^REHASH_SHARE` of the leaves committed, so rehashing adds at most that share.
+const REHASH_SHARE: usize = 3;
 
 const TAG_TRACE_MASK: u64 = 1;
 const TAG_SALTS: u64 = 2;
 const TAG_QUOTIENT_MASK: u64 = 3;
 
+/// The hash behind the Merkle trees, the leaf salts and Fiat-Shamir.
+pub(crate) trait Hasher: Sized {
+    type Digest: Copy + Default + PartialEq + Serialize + DeserializeOwned;
+    type Challenger: FieldChallenger<Val> + GrindingChallenger<Witness = Val>;
+
+    fn new() -> Self;
+    /// The digest of a leaf's field elements.
+    fn leaf(&self, values: impl IntoIterator<Item = Val>) -> Self::Digest;
+    fn compress(&self, left: &Self::Digest, right: &Self::Digest) -> Self::Digest;
+    /// A leaf's salt, from a secret `key` and the leaf's tree and index.
+    fn salt(&self, key: &[Val; 8], tree: usize, leaf: usize) -> Salt;
+    fn challenger(&self) -> Self::Challenger;
+    fn observe(challenger: &mut Self::Challenger, digest: &Self::Digest);
+}
+
+/// Poseidon2 over KoalaBear, which a proof checked inside another circuit would need. Leaves
+/// absorb 8 elements per permutation by overwriting, as Plonky3's `PaddingFreeSponge` does.
+pub(crate) struct Poseidon2(Perm);
+
+impl Hasher for Poseidon2 {
+    type Digest = [Val; 8];
+    type Challenger = DuplexChallenger<Val, Perm, 16, 8>;
+
+    fn new() -> Self {
+        Self(default_koalabear_poseidon2_16())
+    }
+
+    fn leaf(&self, values: impl IntoIterator<Item = Val>) -> [Val; 8] {
+        let mut state = [Val::ZERO; 16];
+        let mut position = 0;
+        for value in values {
+            state[position] = value;
+            position += 1;
+            if position == 8 {
+                self.0.permute_mut(&mut state);
+                position = 0;
+            }
+        }
+        if position > 0 {
+            self.0.permute_mut(&mut state);
+        }
+        state[..8].try_into().expect("8 of 16")
+    }
+
+    fn compress(&self, left: &[Val; 8], right: &[Val; 8]) -> [Val; 8] {
+        let mut state = [Val::ZERO; 16];
+        state[..8].copy_from_slice(left);
+        state[8..].copy_from_slice(right);
+        self.0.permute_mut(&mut state);
+        state[..8].try_into().expect("8 of 16")
+    }
+
+    fn salt(&self, key: &[Val; 8], tree: usize, leaf: usize) -> Salt {
+        let mut state = [Val::ZERO; 16];
+        state[..8].copy_from_slice(key);
+        state[8] = Val::from_usize(tree);
+        state[9] = Val::from_usize(leaf);
+        self.0.permute_mut(&mut state);
+        state[..SALT].try_into().expect("SALT of 16")
+    }
+
+    fn challenger(&self) -> Self::Challenger {
+        DuplexChallenger::new(self.0.clone())
+    }
+
+    fn observe(challenger: &mut Self::Challenger, digest: &[Val; 8]) {
+        challenger.observe_slice(digest);
+    }
+}
+
+/// BLAKE3 over the elements' little-endian bytes, much cheaper on a microcontroller without
+/// vector units but costly to verify inside a circuit.
+pub(crate) struct Blake3Hash;
+
+impl Hasher for Blake3Hash {
+    type Digest = [u8; 32];
+    type Challenger = SerializingChallenger32<Val, HashChallenger<u8, Blake3, 32>>;
+
+    fn new() -> Self {
+        Self
+    }
+
+    fn leaf(&self, values: impl IntoIterator<Item = Val>) -> [u8; 32] {
+        Blake3.hash_iter(
+            values
+                .into_iter()
+                .flat_map(|value| value.as_canonical_u32().to_le_bytes()),
+        )
+    }
+
+    fn compress(&self, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+        Blake3.hash_iter(left.iter().chain(right).copied())
+    }
+
+    fn salt(&self, key: &[Val; 8], tree: usize, leaf: usize) -> Salt {
+        let words = [Val::from_usize(tree), Val::from_usize(leaf)];
+        let digest = self.leaf(key.iter().chain(&words).copied());
+        core::array::from_fn(|i| {
+            Val::from_u32(u32::from_le_bytes(
+                digest[4 * i..4 * i + 4].try_into().expect("4 bytes"),
+            ))
+        })
+    }
+
+    fn challenger(&self) -> Self::Challenger {
+        SerializingChallenger32::from_hasher(Vec::new(), Blake3)
+    }
+
+    fn observe(challenger: &mut Self::Challenger, digest: &[u8; 32]) {
+        challenger.observe(Hash::<Val, u8, 32>::from(*digest));
+    }
+}
+
 /// A proof, with every opened row and Merkle path.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Proof {
-    trace_root: Digest,
-    quotient_root: Digest,
+#[serde(bound = "")]
+pub(crate) struct Proof<H: Hasher> {
+    trace_root: H::Digest,
+    quotient_root: H::Digest,
     trace_at_zeta: Vec<Ext>,
     trace_at_zeta_next: Vec<Ext>,
     quotient_at_zeta: Vec<Ext>,
-    fri_roots: Vec<Digest>,
+    fri_roots: Vec<H::Digest>,
     final_poly: Vec<Ext>,
     pow_witness: Val,
-    queries: Vec<Query>,
+    queries: Vec<Query<H>>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Query {
+#[serde(bound = "")]
+struct Query<H: Hasher> {
     trace_row: Vec<Val>,
     trace_salt: Salt,
-    trace_path: Vec<Digest>,
+    trace_path: Vec<H::Digest>,
     quotient_row: Vec<Val>,
     quotient_salt: Salt,
-    quotient_path: Vec<Digest>,
-    fri: Vec<FriStep>,
+    quotient_path: Vec<H::Digest>,
+    fri: Vec<FriStep<H>>,
 }
 
 /// One FRI layer's opening: the folding partner of the value the verifier already has.
 #[derive(Serialize, Deserialize)]
-struct FriStep {
+#[serde(bound = "")]
+struct FriStep<H: Hasher> {
     sibling: Ext,
     salt: Salt,
-    path: Vec<Digest>,
+    path: Vec<H::Digest>,
 }
 
 /// Why a trace could not be proved.
@@ -209,63 +331,32 @@ impl Ntt {
     }
 }
 
-/// Poseidon2 sponge over `values`, absorbing 8 elements per permutation by overwriting, as
-/// Plonky3's `PaddingFreeSponge` does.
-fn hash(perm: &Perm, values: impl IntoIterator<Item = Val>) -> Digest {
-    let mut state = [Val::ZERO; 16];
-    let mut position = 0;
-    for value in values {
-        state[position] = value;
-        position += 1;
-        if position == 8 {
-            perm.permute_mut(&mut state);
-            position = 0;
-        }
-    }
-    if position > 0 {
-        perm.permute_mut(&mut state);
-    }
-    state[..8].try_into().expect("8 of 16")
-}
-
-fn compress(perm: &Perm, left: &Digest, right: &Digest) -> Digest {
-    let mut state = [Val::ZERO; 16];
-    state[..8].copy_from_slice(left);
-    state[8..].copy_from_slice(right);
-    perm.permute_mut(&mut state);
-    state[..8].try_into().expect("8 of 16")
-}
-
-/// Merkle trees drop their bottom levels while the leaves queries rehash to rebuild them stay
-/// below `1 / 2^REHASH_SHARE` of the leaves committed, so rehashing adds at most that share.
-const REHASH_SHARE: usize = 3;
-
 /// A Merkle tree without its bottom `drop` levels, built from the roots of its leaf blocks.
-struct CappedTree {
+struct CappedTree<D> {
     drop: usize,
-    levels: Vec<Vec<Digest>>,
+    levels: Vec<Vec<D>>,
 }
 
-impl CappedTree {
-    fn new(perm: &Perm, blocks: Vec<Digest>, drop: usize) -> Self {
+impl<D: Copy> CappedTree<D> {
+    fn new<H: Hasher<Digest = D>>(hasher: &H, blocks: Vec<D>, drop: usize) -> Self {
         let mut levels = vec![blocks];
         while levels.last().expect("at least the blocks").len() > 1 {
             let level = levels.last().expect("at least the blocks");
             let next = level
                 .chunks(2)
-                .map(|pair| compress(perm, &pair[0], &pair[1]))
+                .map(|pair| hasher.compress(&pair[0], &pair[1]))
                 .collect();
             levels.push(next);
         }
         Self { drop, levels }
     }
 
-    fn root(&self) -> Digest {
+    fn root(&self) -> D {
         self.levels.last().expect("at least the blocks")[0]
     }
 
     /// The authentication path of leaf `index`, given every leaf of its block.
-    fn path(&self, perm: &Perm, index: usize, block: &[Digest]) -> Vec<Digest> {
+    fn path<H: Hasher<Digest = D>>(&self, hasher: &H, index: usize, block: &[D]) -> Vec<D> {
         debug_assert_eq!(block.len(), 1 << self.drop);
         let mut path = Vec::with_capacity(self.drop + self.levels.len() - 1);
         let mut level = block.to_vec();
@@ -274,7 +365,7 @@ impl CappedTree {
             path.push(level[i ^ 1]);
             level = level
                 .chunks(2)
-                .map(|pair| compress(perm, &pair[0], &pair[1]))
+                .map(|pair| hasher.compress(&pair[0], &pair[1]))
                 .collect();
             i >>= 1;
         }
@@ -288,30 +379,30 @@ impl CappedTree {
 }
 
 /// The root of a block of leaves.
-fn block_root(perm: &Perm, leaves: &[Digest]) -> Digest {
+fn block_root<H: Hasher>(hasher: &H, leaves: &[H::Digest]) -> H::Digest {
     let mut level = leaves.to_vec();
     while level.len() > 1 {
         level = level
             .chunks(2)
-            .map(|pair| compress(perm, &pair[0], &pair[1]))
+            .map(|pair| hasher.compress(&pair[0], &pair[1]))
             .collect();
     }
     level[0]
 }
 
-fn verify_path(
-    perm: &Perm,
-    root: &Digest,
+fn verify_path<H: Hasher>(
+    hasher: &H,
+    root: &H::Digest,
     mut index: usize,
-    leaf: Digest,
-    path: &[Digest],
+    leaf: H::Digest,
+    path: &[H::Digest],
 ) -> bool {
     let mut digest = leaf;
     for sibling in path {
         digest = if index & 1 == 0 {
-            compress(perm, &digest, sibling)
+            hasher.compress(&digest, sibling)
         } else {
-            compress(perm, sibling, &digest)
+            hasher.compress(sibling, &digest)
         };
         index >>= 1;
     }
@@ -319,11 +410,11 @@ fn verify_path(
 }
 
 /// The prover's randomness: each mask is a ChaCha stream keyed by the seed, a tag and an index,
-/// so a pass can regenerate a column's mask instead of storing it. Leaf salts come from Poseidon2
+/// so a pass can regenerate a column's mask instead of storing it. Leaf salts come from the hash
 /// keyed by a secret, so any leaf's salt can be recomputed on its own.
 struct Randomness {
     seed: [u8; 32],
-    salt_key: Digest,
+    salt_key: [Val; 8],
 }
 
 impl Randomness {
@@ -356,14 +447,8 @@ impl Randomness {
         }
     }
 
-    /// The salt of leaf `leaf` in tree `tree`.
-    fn salt(&self, perm: &Perm, tree: usize, leaf: usize) -> Salt {
-        let mut state = [Val::ZERO; 16];
-        state[..8].copy_from_slice(&self.salt_key);
-        state[8] = Val::from_usize(tree);
-        state[9] = Val::from_usize(leaf);
-        perm.permute_mut(&mut state);
-        state[..SALT].try_into().expect("SALT of 16")
+    fn salt<H: Hasher>(&self, hasher: &H, tree: usize, leaf: usize) -> Salt {
+        hasher.salt(&self.salt_key, tree, leaf)
     }
 }
 
@@ -408,7 +493,7 @@ impl Domain {
     /// How many bottom levels the trees drop: the most that keeps rehashing within
     /// [`REHASH_SHARE`], and at most `log n`, so that a leaf block lies in one coset of `H`.
     fn drop(&self) -> usize {
-        let queries = (QUERIES.next_power_of_two().trailing_zeros()) as usize;
+        let queries = QUERIES.next_power_of_two().trailing_zeros() as usize;
         self.log_lde
             .saturating_sub(queries + REHASH_SHARE)
             .min(self.log_n)
@@ -623,9 +708,8 @@ fn basis(e: usize) -> Ext {
 }
 
 /// The commitment a leaf of a FRI layer opens: a folding pair and its salt.
-fn fri_leaf(perm: &Perm, low: Ext, high: Ext, salt: &Salt) -> Digest {
-    hash(
-        perm,
+fn fri_leaf<H: Hasher>(hasher: &H, low: Ext, high: Ext, salt: &Salt) -> H::Digest {
+    hasher.leaf(
         components(&low)
             .iter()
             .chain(components(&high))
@@ -642,16 +726,17 @@ fn fold(low: Ext, high: Ext, beta: Ext, x_inverse: Val) -> Ext {
 
 /// Proves that `trace` satisfies `air` with `public`, the masks drawn from `seed`. Fails if the
 /// constraints do not vanish on the trace, which shows as a quotient of too high a degree.
-pub(crate) fn prove<A>(
+pub(crate) fn prove<H, A>(
     air: &A,
     trace: Vec<Val>,
     public: &[Val],
     seed: [u8; 32],
-) -> Result<Proof, Unsatisfied>
+) -> Result<Proof<H>, Unsatisfied>
 where
+    H: Hasher,
     A: BaseAir<Val> + for<'a, 'b> Air<ProverFolder<'a, 'b>>,
 {
-    let perm = default_koalabear_poseidon2_16();
+    let hasher = H::new();
     let randomness = Randomness::new(seed);
     let width = air.width();
     let domain = Domain::new(log2(trace.len() / width));
@@ -675,7 +760,7 @@ where
         }
     }
 
-    let mut challenger = Challenger::new(perm.clone());
+    let mut challenger = hasher.challenger();
     challenger.observe(Val::from_usize(n));
     challenger.observe(Val::from_usize(width));
     challenger.observe_slice(public);
@@ -683,8 +768,8 @@ where
     // Pass 1: commit to the masked trace on L, one coset at a time, keeping only the roots of
     // the leaf blocks.
     let mut rows = vec![Val::ZERO; n * width];
-    let mut leaves = vec![[Val::ZERO; 8]; n];
-    let mut blocks = vec![[Val::ZERO; 8]; lde >> drop];
+    let mut leaves = vec![H::Digest::default(); n];
+    let mut blocks = vec![H::Digest::default(); lde >> drop];
     let mut block = Vec::with_capacity(1 << drop);
     for s in 0..cosets {
         let shift = domain.shift(s);
@@ -699,9 +784,8 @@ where
             &mut column,
         );
         for (i, leaf) in leaves.iter_mut().enumerate() {
-            let salt = randomness.salt(&perm, 0, domain.position(s, i));
-            *leaf = hash(
-                &perm,
+            let salt = randomness.salt(&hasher, 0, domain.position(s, i));
+            *leaf = hasher.leaf(
                 rows[i * width..(i + 1) * width]
                     .iter()
                     .chain(&salt)
@@ -711,11 +795,11 @@ where
         for (b, members) in domain.blocks(s) {
             block.clear();
             block.extend(members.map(|i| leaves[i]));
-            blocks[b] = block_root(&perm, &block);
+            blocks[b] = block_root(&hasher, &block);
         }
     }
-    let trace_tree = CappedTree::new(&perm, core::mem::take(&mut blocks), drop);
-    challenger.observe_slice(&trace_tree.root());
+    let trace_tree = CappedTree::new(&hasher, core::mem::take(&mut blocks), drop);
+    H::observe(&mut challenger, &trace_tree.root());
     let alpha: Ext = challenger.sample_algebra_element();
 
     // Pass 2: the quotient C / Z_H on L. Periodic columns are polynomials of degree below n,
@@ -817,7 +901,7 @@ where
 
     let mut quotient_coset = vec![Val::ZERO; n * QUOTIENT_WIDTH];
     let mut scratch = vec![Ext::ZERO; n];
-    let mut blocks = vec![[Val::ZERO; 8]; lde >> drop];
+    let mut blocks = vec![H::Digest::default(); lde >> drop];
     for s in 0..cosets {
         quotient_rows(
             &polynomials,
@@ -827,18 +911,18 @@ where
             &mut scratch,
         );
         for (i, leaf) in leaves.iter_mut().enumerate() {
-            let salt = randomness.salt(&perm, 1, domain.position(s, i));
+            let salt = randomness.salt(&hasher, 1, domain.position(s, i));
             let row = &quotient_coset[i * QUOTIENT_WIDTH..(i + 1) * QUOTIENT_WIDTH];
-            *leaf = hash(&perm, row.iter().chain(&salt).copied());
+            *leaf = hasher.leaf(row.iter().chain(&salt).copied());
         }
         for (b, members) in domain.blocks(s) {
             block.clear();
             block.extend(members.map(|i| leaves[i]));
-            blocks[b] = block_root(&perm, &block);
+            blocks[b] = block_root(&hasher, &block);
         }
     }
-    let quotient_tree = CappedTree::new(&perm, blocks, drop);
-    challenger.observe_slice(&quotient_tree.root());
+    let quotient_tree = CappedTree::new(&hasher, blocks, drop);
+    H::observe(&mut challenger, &quotient_tree.root());
     let zeta: Ext = challenger.sample_algebra_element();
     let zeta_next = zeta * trace_root;
 
@@ -948,16 +1032,16 @@ where
     // FRI: commit each layer as salted pairs, keeping the codewords and the tops of the trees,
     // then fold.
     let rounds = domain.log_n + 1 - LOG_FINAL;
-    let mut layers: Vec<(Vec<Ext>, CappedTree)> = Vec::with_capacity(rounds);
+    let mut layers: Vec<(Vec<Ext>, CappedTree<H::Digest>)> = Vec::with_capacity(rounds);
     let mut fri_roots = Vec::with_capacity(rounds);
     let mut shift = domain.generator;
     let mut log_size = log_lde;
     let fri_leaf_at = |codeword: &[Ext], round: usize, m: usize| {
         fri_leaf(
-            &perm,
+            &hasher,
             codeword[2 * m],
             codeword[2 * m + 1],
-            &randomness.salt(&perm, 2 + round, m),
+            &randomness.salt(&hasher, 2 + round, m),
         )
     };
     for round in 0..rounds {
@@ -970,11 +1054,11 @@ where
                     (b << layer_drop..(b + 1) << layer_drop)
                         .map(|m| fri_leaf_at(&codeword, round, m)),
                 );
-                block_root(&perm, &block)
+                block_root(&hasher, &block)
             })
             .collect();
-        let tree = CappedTree::new(&perm, blocks, layer_drop);
-        challenger.observe_slice(&tree.root());
+        let tree = CappedTree::new(&hasher, blocks, layer_drop);
+        H::observe(&mut challenger, &tree.root());
         fri_roots.push(tree.root());
         let beta: Ext = challenger.sample_algebra_element();
         let stride = 1 << (log_lde - log_size);
@@ -1007,7 +1091,7 @@ where
     let positions: Vec<usize> = (0..QUERIES)
         .map(|_| challenger.sample_bits(log_lde))
         .collect();
-    let mut queries: Vec<Option<Query>> = (0..QUERIES).map(|_| None).collect();
+    let mut queries: Vec<Option<Query<H>>> = (0..QUERIES).map(|_| None).collect();
     let mut rows = vec![Val::ZERO; n * width];
     for s in 0..cosets {
         let wanted: Vec<usize> = (0..QUERIES)
@@ -1031,12 +1115,11 @@ where
         for q in wanted {
             let p = positions[q];
             let i = domain.coset_row(p).1;
-            let trace_block: Vec<Digest> = domain
+            let trace_block: Vec<H::Digest> = domain
                 .block_rows(p)
                 .map(|r| {
-                    let salt = randomness.salt(&perm, 0, domain.position(s, r));
-                    hash(
-                        &perm,
+                    let salt = randomness.salt(&hasher, 0, domain.position(s, r));
+                    hasher.leaf(
                         rows[r * width..(r + 1) * width]
                             .iter()
                             .chain(&salt)
@@ -1044,12 +1127,12 @@ where
                     )
                 })
                 .collect();
-            let quotient_block: Vec<Digest> = domain
+            let quotient_block: Vec<H::Digest> = domain
                 .block_rows(p)
                 .map(|r| {
-                    let salt = randomness.salt(&perm, 1, domain.position(s, r));
+                    let salt = randomness.salt(&hasher, 1, domain.position(s, r));
                     let row = &quotient_coset[r * QUOTIENT_WIDTH..(r + 1) * QUOTIENT_WIDTH];
-                    hash(&perm, row.iter().chain(&salt).copied())
+                    hasher.leaf(row.iter().chain(&salt).copied())
                 })
                 .collect();
             let mut index = p;
@@ -1059,13 +1142,13 @@ where
                 .map(|(round, (codeword, tree))| {
                     let m = index >> 1;
                     let block_start = (m >> tree.drop) << tree.drop;
-                    let fri_block: Vec<Digest> = (block_start..block_start + (1 << tree.drop))
+                    let fri_block: Vec<H::Digest> = (block_start..block_start + (1 << tree.drop))
                         .map(|leaf| fri_leaf_at(codeword, round, leaf))
                         .collect();
                     let step = FriStep {
                         sibling: codeword[index ^ 1],
-                        salt: randomness.salt(&perm, 2 + round, m),
-                        path: tree.path(&perm, m, &fri_block),
+                        salt: randomness.salt(&hasher, 2 + round, m),
+                        path: tree.path(&hasher, m, &fri_block),
                     };
                     index = m;
                     step
@@ -1073,11 +1156,11 @@ where
                 .collect();
             queries[q] = Some(Query {
                 trace_row: rows[i * width..(i + 1) * width].to_vec(),
-                trace_salt: randomness.salt(&perm, 0, p),
-                trace_path: trace_tree.path(&perm, p, &trace_block),
+                trace_salt: randomness.salt(&hasher, 0, p),
+                trace_path: trace_tree.path(&hasher, p, &trace_block),
                 quotient_row: quotient_coset[i * QUOTIENT_WIDTH..(i + 1) * QUOTIENT_WIDTH].to_vec(),
-                quotient_salt: randomness.salt(&perm, 1, p),
-                quotient_path: quotient_tree.path(&perm, p, &quotient_block),
+                quotient_salt: randomness.salt(&hasher, 1, p),
+                quotient_path: quotient_tree.path(&hasher, p, &quotient_block),
                 fri,
             });
         }
@@ -1117,11 +1200,12 @@ fn periodic_at(values: &[Val], zeta: Ext, n: usize) -> Ext {
 }
 
 /// Checks `proof` that a trace of height `2^log_n` satisfies `air` with `public`.
-pub(crate) fn verify<A>(air: &A, proof: &Proof, public: &[Val], log_n: usize) -> bool
+pub(crate) fn verify<H, A>(air: &A, proof: &Proof<H>, public: &[Val], log_n: usize) -> bool
 where
+    H: Hasher,
     A: BaseAir<Val> + for<'a> Air<VerifierFolder<'a>>,
 {
-    let perm = default_koalabear_poseidon2_16();
+    let hasher = H::new();
     let width = air.width();
     let n = 1 << log_n;
     let log_lde = log_n + 1 + LOG_BLOWUP;
@@ -1140,13 +1224,13 @@ where
     let trace_root = Val::two_adic_generator(log_n);
     let lde_root = Val::two_adic_generator(log_lde);
 
-    let mut challenger = Challenger::new(perm.clone());
+    let mut challenger = hasher.challenger();
     challenger.observe(Val::from_usize(n));
     challenger.observe(Val::from_usize(width));
     challenger.observe_slice(public);
-    challenger.observe_slice(&proof.trace_root);
+    H::observe(&mut challenger, &proof.trace_root);
     let alpha: Ext = challenger.sample_algebra_element();
-    challenger.observe_slice(&proof.quotient_root);
+    H::observe(&mut challenger, &proof.quotient_root);
     let zeta: Ext = challenger.sample_algebra_element();
     let zeta_next = zeta * trace_root;
     challenger.observe_algebra_slice(&proof.trace_at_zeta);
@@ -1194,7 +1278,7 @@ where
 
     let mut betas = Vec::with_capacity(rounds);
     for root in &proof.fri_roots {
-        challenger.observe_slice(root);
+        H::observe(&mut challenger, root);
         betas.push(challenger.sample_algebra_element::<Ext>());
     }
     challenger.observe_algebra_slice(&proof.final_poly);
@@ -1234,12 +1318,8 @@ where
         {
             return false;
         }
-        let trace_leaf = hash(
-            &perm,
-            query.trace_row.iter().chain(&query.trace_salt).copied(),
-        );
-        let quotient_leaf = hash(
-            &perm,
+        let trace_leaf = hasher.leaf(query.trace_row.iter().chain(&query.trace_salt).copied());
+        let quotient_leaf = hasher.leaf(
             query
                 .quotient_row
                 .iter()
@@ -1247,13 +1327,13 @@ where
                 .copied(),
         );
         if !verify_path(
-            &perm,
+            &hasher,
             &proof.trace_root,
             position,
             trace_leaf,
             &query.trace_path,
         ) || !verify_path(
-            &perm,
+            &hasher,
             &proof.quotient_root,
             position,
             quotient_leaf,
@@ -1291,10 +1371,10 @@ where
             };
             if step.path.len() != log_size - 1
                 || !verify_path(
-                    &perm,
+                    &hasher,
                     root,
                     m,
-                    fri_leaf(&perm, low, high, &step.salt),
+                    fri_leaf(&hasher, low, high, &step.salt),
                     &step.path,
                 )
             {
@@ -1327,40 +1407,50 @@ mod tests {
     use super::*;
     use crate::sok::blake2b;
 
-    fn expand_proof(sk: [u8; 32]) -> (blake2b::ExpandAir, Proof, Vec<Val>) {
+    fn expand_proof<H: Hasher>(sk: [u8; 32]) -> (blake2b::ExpandAir, Proof<H>, Vec<Val>) {
         let air = blake2b::ExpandAir::new();
         let (trace, public) = blake2b::trace::<Val>(&sk);
         let proof = prove(&air, trace.values, &public, [9; 32]).expect("valid trace");
         (air, proof, public)
     }
 
-    #[test]
-    fn proves_and_verifies_expand() {
-        let (air, proof, public) = expand_proof([3; 32]);
+    fn proves_and_verifies<H: Hasher>() {
+        let (air, proof, public) = expand_proof::<H>([3; 32]);
         assert!(verify(&air, &proof, &public, 8));
         let bytes = postcard::to_allocvec(&proof).expect("serializes");
-        let decoded: Proof = postcard::from_bytes(&bytes).expect("deserializes");
+        let decoded: Proof<H> = postcard::from_bytes(&bytes).expect("deserializes");
         assert!(verify(&air, &decoded, &public, 8));
     }
 
     #[test]
+    fn proves_and_verifies_expand() {
+        proves_and_verifies::<Poseidon2>();
+        proves_and_verifies::<Blake3Hash>();
+    }
+
+    #[test]
     fn rejects_wrong_public_values() {
-        let (air, proof, mut public) = expand_proof([3; 32]);
+        let (air, proof, mut public) = expand_proof::<Poseidon2>([3; 32]);
         public[10] += Val::ONE;
+        assert!(!verify(&air, &proof, &public, 8));
+    }
+
+    fn rejects_tampered<H: Hasher>() {
+        let (air, mut proof, public) = expand_proof::<H>([3; 32]);
+        proof.trace_at_zeta[5] += Ext::ONE;
+        assert!(!verify(&air, &proof, &public, 8));
+        let (_, mut proof, _) = expand_proof::<H>([3; 32]);
+        proof.queries[7].trace_row[100] += Val::ONE;
+        assert!(!verify(&air, &proof, &public, 8));
+        let (_, mut proof, _) = expand_proof::<H>([3; 32]);
+        proof.queries[3].fri[2].sibling += Ext::ONE;
         assert!(!verify(&air, &proof, &public, 8));
     }
 
     #[test]
     fn rejects_tampered_openings() {
-        let (air, mut proof, public) = expand_proof([3; 32]);
-        proof.trace_at_zeta[5] += Ext::ONE;
-        assert!(!verify(&air, &proof, &public, 8));
-        let (_, mut proof, _) = expand_proof([3; 32]);
-        proof.queries[7].trace_row[100] += Val::ONE;
-        assert!(!verify(&air, &proof, &public, 8));
-        let (_, mut proof, _) = expand_proof([3; 32]);
-        proof.queries[3].fri[2].sibling += Ext::ONE;
-        assert!(!verify(&air, &proof, &public, 8));
+        rejects_tampered::<Poseidon2>();
+        rejects_tampered::<Blake3Hash>();
     }
 
     #[test]
@@ -1368,6 +1458,6 @@ mod tests {
         let air = blake2b::ExpandAir::new();
         let (mut trace, public) = blake2b::trace::<Val>(&[3; 32]);
         trace.values[70 * blake2b::WIDTH + 30] += Val::ONE;
-        assert!(prove(&air, trace.values, &public, [9; 32]).is_err());
+        assert!(prove::<Poseidon2, _>(&air, trace.values, &public, [9; 32]).is_err());
     }
 }

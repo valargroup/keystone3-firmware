@@ -63,6 +63,8 @@ pub enum SokProver {
     /// The streaming prover in [`lowmem`], with Poseidon2, which needs about two trace-sized
     /// buffers where Plonky3 holds the whole extended trace.
     LowMem,
+    /// The streaming prover with BLAKE3.
+    LowMemBlake3,
 }
 
 /// Constraints shaped like a hash or limb-arithmetic AIR: mostly booleanity checks, plus a bit
@@ -269,6 +271,18 @@ impl Sok {
     fn width(&self) -> usize {
         <SokAir as BaseAir<Val>>::width(&self.air)
     }
+
+    /// Checks a [`lowmem`] proof made with hash `H`.
+    fn verify_lowmem<H: lowmem::Hasher>(&self, public: &[Val], proof: &[u8]) -> bool {
+        postcard::from_bytes::<lowmem::Proof<H>>(proof).is_ok_and(|proof| {
+            lowmem::verify(
+                &self.air,
+                &proof,
+                public,
+                self.rows.trailing_zeros() as usize,
+            )
+        })
+    }
 }
 
 /// A trace that satisfies [`StandInAir`], from a fixed xorshift stream per iteration.
@@ -346,7 +360,16 @@ impl Bench for Sok {
                     .expect("keygen builds traces that satisfy their constraints"),
             ),
             SokProver::LowMem => serialize(
-                &lowmem::prove(
+                &lowmem::prove::<lowmem::Poseidon2, _>(
+                    &self.air,
+                    witness.trace.values,
+                    &witness.public,
+                    witness.seed,
+                )
+                .expect("keygen builds traces that satisfy their constraints"),
+            ),
+            SokProver::LowMemBlake3 => serialize(
+                &lowmem::prove::<lowmem::Blake3Hash, _>(
                     &self.air,
                     witness.trace.values,
                     &witness.public,
@@ -365,14 +388,8 @@ impl Bench for Sok {
                 .is_ok_and(|proof| verify(&poseidon2_config(), &self.air, &proof, public).is_ok()),
             SokProver::Blake3 => postcard::from_bytes::<Proof<B3Config>>(proof)
                 .is_ok_and(|proof| verify(&blake3_config(), &self.air, &proof, public).is_ok()),
-            SokProver::LowMem => postcard::from_bytes::<lowmem::Proof>(proof).is_ok_and(|proof| {
-                lowmem::verify(
-                    &self.air,
-                    &proof,
-                    public,
-                    self.rows.trailing_zeros() as usize,
-                )
-            }),
+            SokProver::LowMem => self.verify_lowmem::<lowmem::Poseidon2>(public, proof),
+            SokProver::LowMemBlake3 => self.verify_lowmem::<lowmem::Blake3Hash>(public, proof),
         }
     }
 

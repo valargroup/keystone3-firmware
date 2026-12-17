@@ -64,7 +64,7 @@ pub enum Scheme {
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 15] = [
+    pub const ALL: [Scheme; 17] = [
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
@@ -108,11 +108,17 @@ impl Scheme {
             log_cells: 16,
             prover: SokProver::Blake3,
         },
+        Scheme::SokExpand {
+            prover: SokProver::LowMem,
+        },
+        Scheme::SokExpand {
+            prover: SokProver::LowMemBlake3,
+        },
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
     /// for measuring on the host with the `heap_need` example.
-    pub const HOST_ONLY: [Scheme; 7] = [
+    pub const HOST_ONLY: [Scheme; 6] = [
         Scheme::Sok {
             log_cells: 17,
             prover: SokProver::Poseidon2,
@@ -127,9 +133,6 @@ impl Scheme {
         },
         Scheme::SokExpand {
             prover: SokProver::Poseidon2,
-        },
-        Scheme::SokExpand {
-            prover: SokProver::LowMem,
         },
         Scheme::Sok {
             log_cells: 18,
@@ -189,6 +192,9 @@ impl Scheme {
             Scheme::SokExpand {
                 prover: SokProver::LowMem,
             } => c"sok-sk prf x3 lowmem",
+            Scheme::SokExpand {
+                prover: SokProver::LowMemBlake3,
+            } => c"sok-sk prf x3 lowmem b3",
         }
     }
 

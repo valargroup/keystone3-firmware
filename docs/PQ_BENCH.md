@@ -15,6 +15,7 @@ verification of hash-based signatures on the device:
 | `bonsai custody` | The same scheme with a custody key, which builds all 65,536 top-tree leaves, as busy servers do. Its key setup takes minutes, so it is last | `zpq-sha2-160` |
 | `lean192 wots h20 b8`, `... cache-2`, `... cache-4` | The experimental 192-bit leanSphincs family over SHA2 (SHA-256 for chain steps, SHA-512 for multi-node hashes) with the WOTS forest as the few-time signature: one tree of height 20 (2^24 signatures, sphincs.art's lowest lifetime) pruned to a kept subtree of 2^8 leaves. The plain row keeps the whole kept subtree in memory; `cache-2` and `cache-4` drop its bottom 2 or 4 levels and regenerate them on each signature, using less memory for more signing work. Its security is not proved; see sphincs.art | `sphincs::level192` from valargroup/sphincs.art |
 | `sok-sk 1/32x`, `1/16x`, `1/8x`, `1/8x blake3` | Not a signature: a stand-in for the zero-knowledge proof ZIP 2005's Recovery Protocol asks of a legacy Ironwood key (`SoK^sk`), at fractions of its estimated size. Keygen builds the witness trace, sign proves and verify checks. See "SoK^sk stand-in" below | Plonky3 0.8 (`p3-uni-stark`, hiding FRI over KoalaBear) |
+| `sok-sk prf x3 lowmem`, `... lowmem b3` | Not a signature: the real hash part of `SoK^sk`, the three BLAKE2b-512 `PRF^expand` calls on a random `sk`, proved with the bench's own low-memory STARK prover, with Poseidon2 or BLAKE3 commitments. See "SoK^sk hashes on a low-memory prover" below | `pq_bench::sok::lowmem` on Plonky3 0.8's field, AIR and challenger crates |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
@@ -39,7 +40,7 @@ sighash (ZIP 2005, "Proposed Recovery Statement"). Proving it is three BLAKE2b-5
 one fixed-base Pallas scalar multiplication. The host wallet would prove everything else, so this
 part decides whether a hardware wallet can recover without handing `sk` to the host.
 
-No circuit for it exists yet. The `sok-sk` rows instead prove a placeholder AIR of a chosen size
+The stand-in rows below came first, before any of the circuit existed. They prove a placeholder AIR of a chosen size
 with the prover a real one would plausibly use: a Plonky3 STARK over KoalaBear with hiding FRI,
 since the proof goes to the host and must not leak `sk`. Plonky3's zk benchmark settings apply
 (blowup 4, 100 queries, 16-bit query and 10-bit batch grinding), with Poseidon2 for commitments,
@@ -85,6 +86,48 @@ times that, about 60 bytes per trace cell at its peak. At 1x that is about 30 MB
 times the device's PSRAM, so a stock Plonky3 zk prover cannot prove the estimate on the device at
 any speed. The device rows measure how the time scales, to estimate what a prover built to fit
 would take. A proof of 150 to 320 KB would also have to reach the host by animated QR.
+
+## SoK^sk hashes on a low-memory prover
+
+The `prf x3` rows prove the real hashes: `PRF^expand_sk` for `t` = 6, 7 and 8, which
+`BindKeys^sk` turns into `ask`, `nk` and `rivk_ext`. The Pallas scalar multiplication and the
+reductions mod `q` and `p` are not in the circuit yet.
+
+**Circuit.** `sok/blake2b.rs` is an AIR for one BLAKE2b compression per 64-row block, four
+blocks per trace (the fourth is padding). Each row runs four G functions in half steps, keeping
+sums as 16-bit limbs and XORs as bits, and periodic columns carry the round schedule, the
+message words and the column and diagonal wiring. The 32-byte `sk` is the private witness and the
+three 64-byte outputs are public. That is 256 rows by 592 columns (151,552 cells) at degree 3,
+about 1.8 times the size estimate above, since that estimate assumed Plonky3's denser Blake3
+layout. Tests check the outputs against `blake2b_simd` and that tampered traces are rejected.
+
+**Prover.** Plonky3 needs about 60 bytes per trace cell at its peak, 7.1 MB for this trace. The
+prover in `sok/lowmem.rs` proves any Plonky3 AIR over KoalaBear with the same FRI settings, but
+never holds the extended trace. It keeps the trace as column coefficients and evaluates it on one
+coset of the trace domain at a time, eight cosets in all. It keeps only the upper levels of its
+Merkle trees and recomputes the opened rows and the leaf blocks under them in a last pass. It
+masks like Plonky3's `HidingFriPcs` (a random multiple of the vanishing polynomial per column,
+masked quotient chunks, a random FRI polynomial and salted leaves) and is just as unaudited.
+Memory comes to about two trace-sized buffers plus small change.
+
+**Host numbers** (as above):
+
+| Row | Cells | Peak heap | Prove | Verify | Proof |
+|---|---:|---:|---:|---:|---:|
+| `sok-sk prf x3 lowmem` | 151,552 | 2.1 MB | 174 ms | 9 ms | 504 KB |
+| `sok-sk prf x3 lowmem b3` | 151,552 | 2.2 MB | 78 ms | 2 ms | 504 KB |
+| `sok-sk prf_expand x3` (Plonky3, host only) | 151,552 | 7.1 MB | 42 ms | 9 ms | 391 KB |
+| `sok-sk 1/2x lowmem` (stand-in, host only) | 2^18 | 3.4 MB | 319 ms | 8 ms | 452 KB |
+| `sok-sk 1x lowmem` (stand-in, host only) | 2^19 | 6.1 MB | 648 ms | 9 ms | 503 KB |
+
+The simulator on the same Mac gives medians of 181 ms (Poseidon2) and 80 ms (BLAKE3) to prove.
+On the host Plonky3 is about 4 times faster, mostly because it hashes four leaves at once with
+NEON. The device's Cortex-M4 has no vector unit, so the gap there should be smaller. Most of the
+low-memory prover's time is Poseidon2, which is why the BLAKE3 row exists. The full circuit's
+estimated 2^19 cells would need about 6 MB, which may not leave the firmware enough of the 8 MB.
+
+Each of the 100 queries costs about 4.8 KB: the opened 592-column row is half of that, and Merkle
+paths, which queries don't share, are most of the rest.
 
 ## Running it
 
