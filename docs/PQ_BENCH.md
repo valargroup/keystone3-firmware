@@ -16,6 +16,7 @@ verification of hash-based signatures on the device:
 | `lean192 wots h20 b8`, `... cache-2`, `... cache-4` | The experimental 192-bit leanSphincs family over SHA2 (SHA-256 for chain steps, SHA-512 for multi-node hashes) with the WOTS forest as the few-time signature: one tree of height 20 (2^24 signatures, sphincs.art's lowest lifetime) pruned to a kept subtree of 2^8 leaves. The plain row keeps the whole kept subtree in memory; `cache-2` and `cache-4` drop its bottom 2 or 4 levels and regenerate them on each signature, using less memory for more signing work. Its security is not proved; see sphincs.art | `sphincs::level192` from valargroup/sphincs.art |
 | `sok-sk 1/32x`, `1/16x`, `1/8x`, `1/8x blake3` | Not a signature: a stand-in for the zero-knowledge proof ZIP 2005's Recovery Protocol asks of a legacy Ironwood key (`SoK^sk`), at fractions of its estimated size. Keygen builds the witness trace, sign proves and verify checks. See "SoK^sk stand-in" below | Plonky3 0.8 (`p3-uni-stark`, hiding FRI over KoalaBear) |
 | `sok-sk prf x3 lowmem`, `... lowmem b3` | Not a signature: the real hash part of `SoK^sk`, the three BLAKE2b-512 `PRF^expand` calls on a random `sk`, proved with the bench's own low-memory STARK prover, with Poseidon2 or BLAKE3 commitments. See "SoK^sk hashes on a low-memory prover" below | `pq_bench::sok::lowmem` on Plonky3 0.8's field, AIR and challenger crates |
+| `sok-sk full lowmem`, `... lowmem b3` | Not a signature: all of `SoK^sk` for a random `sk` and sighash, the hashes, their reductions and `[ask] G^Orchard`, on the same prover. See "Full SoK^sk" below | `pq_bench::sok::lowmem`, with `pasta_curves` for the witness |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
@@ -90,8 +91,8 @@ would take. A proof of 150 to 320 KB would also have to reach the host by animat
 ## SoK^sk hashes on a low-memory prover
 
 The `prf x3` rows prove the real hashes: `PRF^expand_sk` for `t` = 6, 7 and 8, which
-`BindKeys^sk` turns into `ask`, `nk` and `rivk_ext`. The Pallas scalar multiplication and the
-reductions mod `q` and `p` are not in the circuit yet.
+`BindKeys^sk` turns into `ask`, `nk` and `rivk_ext`. "Full SoK^sk" below adds the rest of the
+statement.
 
 **Circuit.** `sok/blake2b.rs` is an AIR for one BLAKE2b compression per 64-row block, four
 blocks per trace (the fourth is padding). Each row runs four G functions in half steps, keeping
@@ -108,26 +109,72 @@ coset of the trace domain at a time, eight cosets in all. It keeps only the uppe
 Merkle trees and recomputes the opened rows and the leaf blocks under them in a last pass. It
 masks like Plonky3's `HidingFriPcs` (a random multiple of the vanishing polynomial per column,
 masked quotient chunks, a random FRI polynomial and salted leaves) and is just as unaudited.
-Memory comes to about two trace-sized buffers plus small change.
+Memory comes to about two trace-sized buffers plus the periodic columns.
 
 **Host numbers** (as above):
 
 | Row | Cells | Peak heap | Prove | Verify | Proof |
 |---|---:|---:|---:|---:|---:|
-| `sok-sk prf x3 lowmem` | 151,552 | 2.1 MB | 174 ms | 9 ms | 504 KB |
-| `sok-sk prf x3 lowmem b3` | 151,552 | 2.2 MB | 78 ms | 2 ms | 504 KB |
-| `sok-sk prf_expand x3` (Plonky3, host only) | 151,552 | 7.1 MB | 42 ms | 9 ms | 391 KB |
-| `sok-sk 1/2x lowmem` (stand-in, host only) | 2^18 | 3.4 MB | 319 ms | 8 ms | 452 KB |
-| `sok-sk 1x lowmem` (stand-in, host only) | 2^19 | 6.1 MB | 648 ms | 9 ms | 503 KB |
+| `sok-sk prf x3 lowmem` | 151,552 | 1.6 MB | 196 ms | 11 ms | 504 KB |
+| `sok-sk prf x3 lowmem b3` | 151,552 | 1.6 MB | 81 ms | 2 ms | 504 KB |
+| `sok-sk prf_expand x3` (Plonky3, host only) | 151,552 | 7.1 MB | 58 ms | 11 ms | 390 KB |
+| `sok-sk 1/2x lowmem` (stand-in, host only) | 2^18 | 2.5 MB | 356 ms | 9 ms | 452 KB |
+| `sok-sk 1x lowmem` (stand-in, host only) | 2^19 | 4.6 MB | 722 ms | 10 ms | 503 KB |
 
-The simulator on the same Mac gives medians of 181 ms (Poseidon2) and 80 ms (BLAKE3) to prove.
-On the host Plonky3 is about 4 times faster, mostly because it hashes four leaves at once with
+The simulator on the same Mac gives medians of 196 ms (Poseidon2) and 81 ms (BLAKE3) to prove.
+On the host Plonky3 is about 3 times faster, mostly because it hashes four leaves at once with
 NEON. The device's Cortex-M4 has no vector unit, so the gap there should be smaller. Most of the
-low-memory prover's time is Poseidon2, which is why the BLAKE3 row exists. The full circuit's
-estimated 2^19 cells would need about 6 MB, which may not leave the firmware enough of the 8 MB.
+low-memory prover's time is Poseidon2, which is why the BLAKE3 row exists.
 
 Each of the 100 queries costs about 4.8 KB: the opened 592-column row is half of that, and Merkle
 paths, which queries don't share, are most of the rest.
+
+## Full SoK^sk
+
+The `full` rows prove the whole statement for a random `sk` and sighash: with `x_t` the 512-bit
+output of `PRF^expand_sk([t])`,
+
+- `ak` is the x-coordinate of `[x_6 mod r_P] G^Orchard`,
+- `nk = x_7 mod q_P`,
+- `rivk_ext = x_8 mod r_P`.
+
+`ak`, `nk`, `rivk_ext` and the sighash are public, 328 bytes as field elements, and `sk` and
+`ask` stay private. Nothing constrains the sighash: the prover's transcript absorbs it, so a
+proof only checks against the sighash it was made for. A test checks the public values against
+the `orchard` crate's full viewing key for the same `sk`.
+
+**Circuit.** `sok/statement.rs` puts the Pallas arithmetic beside the hash columns, in the same
+256 rows. Values mod `q_P` or `r_P` are 22 limbs of 12 bits, each range-checked as 8 balanced
+trits (degree 3, no lookups). Every reduction and every step of a point addition is one check
+`a·b - c = k·m` with the quotient `k` and per-limb carries as witnesses, sized so each limb
+position's sum stays below KoalaBear's modulus and the identity holds over the integers.
+`[ask] G` splits `ask` into 64 four-bit windows and adds one point per window from fixed tables,
+three rows per incomplete affine addition. The tables are offset so no addition but the last can
+hit the incomplete formula's exceptional case, and the last only for at most 16 values of `ask`
+out of about 2^254. That is 1,702 columns
+(435,712 cells) with 738 periodic columns, 704 of them the window tables.
+
+**ZIP 2005.** Three things in the statement need fixing in the ZIP text:
+
+- It asks for `ak^P = [H^ask(sk)] G^Orchard`, but Orchard key generation negates `ask` when that
+  point's y-coordinate is odd, so the equation fails for about half of all keys. The circuit
+  compares x-coordinates (`Extract_P`), which holds either way and is what `ak` encodes.
+- `nk = H^nk` is missing its argument `(sk)`.
+- The statement names `H^rivk_legacy`, while key derivation calls the same function `H^rivk`.
+
+**Numbers.** On the host (`heap_need -- "sok-sk full"`) and in the simulator, medians of three:
+
+| Row | Peak heap | Prove (host) | Prove (simulator) | Verify (simulator) | Proof |
+|---|---:|---:|---:|---:|---:|
+| `sok-sk full lowmem` | 4.4 MB | 507 ms | 518 ms | 22 ms | 984 KB |
+| `sok-sk full lowmem b3` | 4.4 MB | 218 ms | 211 ms | 5 ms | 984 KB |
+| `sok-sk full` (Plonky3, host only) | 29.5 MB | 115 ms | | | 870 KB |
+
+The peak is the quotient pass: the trace's coefficients and one coset of it (1.7 MB each) plus
+the periodic columns' coefficients (0.8 MB). Plonky3 needs nearly 7 times that. The proof is
+about 10 KB per query, most of it the opened 1,702-column row, so it would take a long animated
+QR to reach the host. Fewer queries with more grinding, or a larger blowup, would shrink it at
+some cost in proving time.
 
 ## Running it
 
@@ -139,7 +186,8 @@ paths, which queries don't share, are most of the rest.
   - **Stack: on-chip / PSRAM** puts the benchmark's stack in on-chip RAM (64 KB, the default) or
     in external PSRAM (240 KB, as earlier builds did).
   - **Heap: PSRAM / on-chip** puts the memory the schemes allocate in PSRAM (the default, as
-    earlier builds did) or in on-chip RAM.
+    earlier builds did) or in on-chip RAM. The `sok-sk` rows need megabytes, so run them with
+    the heap in PSRAM. The on-chip heap is 424 KB, far too small for them.
   - **Priority: low / high**. Low runs below every other task, so the screen stays live. High runs
     above the screen, USB and touch tasks (only the watchdog and UART command tasks are higher),
     so the screen freezes until the run ends.

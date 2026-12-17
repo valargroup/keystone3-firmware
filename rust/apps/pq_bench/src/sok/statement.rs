@@ -36,9 +36,9 @@
 //! and the carry out of each limb position as witnesses. The AIR checks each position
 //! `Σ a_i b_j - c_m - Σ k_i m_j + carry_(m-1) - 4096 carry_m = 0` mod KoalaBear's prime `p_K`.
 //! Limbs are at most 3280 in absolute value (8 balanced trits), table and modulus limbs at most
-//! 2048, carries at most 265,720 (12 trits), so a position's terms total at most about
-//! `22·3280·6560 + 22·3280·2048 + 2^30 < p_K`, and each position holds over the integers. With
-//! no carry out of the top, `a·b - c = k·m` exactly.
+//! 2048, carries at most 265,720 (12 trits), so a position's terms total at most
+//! `22·3280·6560 + 22·3280·2048 + 8608 + 4097·265,720 ≈ 1.71·10^9 < p_K ≈ 2.13·10^9`, and each
+//! position holds over the integers. With no carry out of the top, `a·b - c = k·m` exactly.
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 
