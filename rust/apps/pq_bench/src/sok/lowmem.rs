@@ -522,8 +522,34 @@ impl Domain {
     }
 }
 
-/// Evaluates every masked trace column on the coset `shift H` into `out`, row-major.
-/// `mask` is scratch for one column's mask and `column` for its evaluations.
+/// Evaluates every masked trace column on the coset `shift H`, one at a time, and hands each
+/// column's index and values to `emit`. `mask` is scratch for one column's mask and `column` for
+/// its evaluations.
+#[allow(clippy::too_many_arguments)]
+fn coset_columns(
+    coefficients: &[Val],
+    width: usize,
+    randomness: &Randomness,
+    ntt: &Ntt,
+    shift: Val,
+    mask: &mut [Val],
+    column: &mut [Val],
+    mut emit: impl FnMut(usize, &[Val]),
+) {
+    let n = mask.len();
+    // On the coset x^n is constant, so t + Z_H r reduces to t + (x^n - 1) r.
+    let vanishing = shift.exp_u64(n as u64) - Val::ONE;
+    for j in 0..width {
+        randomness.trace_mask(j, mask);
+        for (i, power) in shift.powers().take(n).enumerate() {
+            column[i] = (coefficients[i * width + j] + vanishing * mask[i]) * power;
+        }
+        ntt.dft(column);
+        emit(j, column);
+    }
+}
+
+/// [`coset_columns`] into `out`, row-major.
 #[allow(clippy::too_many_arguments)]
 fn coset_rows(
     coefficients: &[Val],
@@ -535,19 +561,20 @@ fn coset_rows(
     mask: &mut [Val],
     column: &mut [Val],
 ) {
-    let n = mask.len();
-    // On the coset x^n is constant, so t + Z_H r reduces to t + (x^n - 1) r.
-    let vanishing = shift.exp_u64(n as u64) - Val::ONE;
-    for j in 0..width {
-        randomness.trace_mask(j, mask);
-        for (i, power) in shift.powers().take(n).enumerate() {
-            column[i] = (coefficients[i * width + j] + vanishing * mask[i]) * power;
-        }
-        ntt.dft(column);
-        for (i, value) in column.iter().enumerate() {
-            out[i * width + j] = *value;
-        }
-    }
+    coset_columns(
+        coefficients,
+        width,
+        randomness,
+        ntt,
+        shift,
+        mask,
+        column,
+        |j, values| {
+            for (i, value) in values.iter().enumerate() {
+                out[i * width + j] = *value;
+            }
+        },
+    );
 }
 
 /// Evaluates the committed quotient polynomials, each of degree below `2n`, on the coset
@@ -765,6 +792,18 @@ where
     challenger.observe(Val::from_usize(width));
     challenger.observe_slice(public);
 
+    // Periodic columns are polynomials of degree below n, extended like unmasked trace columns.
+    // Built before pass 1's buffers so the AIR's copy of the values is gone by then.
+    let mut periodic: Vec<Vec<Val>> = air
+        .periodic_columns()
+        .iter()
+        .map(|values| {
+            let mut extended: Vec<Val> = (0..n).map(|i| values[i % values.len()]).collect();
+            ntt.idft(&mut extended);
+            extended
+        })
+        .collect();
+
     // Pass 1: commit to the masked trace on L, one coset at a time, keeping only the roots of
     // the leaf blocks.
     let mut rows = vec![Val::ZERO; n * width];
@@ -802,20 +841,8 @@ where
     H::observe(&mut challenger, &trace_tree.root());
     let alpha: Ext = challenger.sample_algebra_element();
 
-    // Pass 2: the quotient C / Z_H on L. Periodic columns are polynomials of degree below n,
-    // extended like unmasked trace columns.
-    let periodic_columns = air.periodic_columns();
-    let periodic_coefficients: Vec<Vec<Val>> = periodic_columns
-        .iter()
-        .map(|values| {
-            let mut extended: Vec<Val> = (0..n).map(|i| values[i % values.len()]).collect();
-            ntt.idft(&mut extended);
-            extended
-        })
-        .collect();
-    let periodic_count = periodic_coefficients.len();
-    let mut periodic_rows = vec![Val::ZERO; n * periodic_count];
-    let mut periodic_row = vec![Val::ZERO; periodic_count];
+    // Pass 2: the quotient C / Z_H on L.
+    let mut periodic_row = vec![Val::ZERO; periodic.len()];
     let mut quotient = vec![Ext::ZERO; lde];
     let mut alpha_powers = Vec::new();
     let last_row = trace_root.inverse();
@@ -832,12 +859,9 @@ where
             &mut mask,
             &mut column,
         );
-        for (p, coefficients) in periodic_coefficients.iter().enumerate() {
-            column.copy_from_slice(coefficients);
-            ntt.coset_dft(&mut column, shift);
-            for i in 0..n {
-                periodic_rows[i * periodic_count + p] = column[i];
-            }
+        // Each periodic column turns into its values on this coset, and back after it.
+        for values in periodic.iter_mut() {
+            ntt.coset_dft(values, shift);
         }
         let vanishing = shift.exp_u64(n as u64) - Val::ONE;
         let vanishing_inverse = vanishing.inverse();
@@ -848,8 +872,9 @@ where
             batch_multiplicative_inverse(&points.iter().map(|&x| x - last_row).collect::<Vec<_>>());
         for i in 0..n {
             let next = (i + 1) % n;
-            periodic_row
-                .copy_from_slice(&periodic_rows[i * periodic_count..(i + 1) * periodic_count]);
+            for (value, column) in periodic_row.iter_mut().zip(&periodic) {
+                *value = column[i];
+            }
             let mut folder = ProverFolder {
                 main: RowWindow::from_two_rows(
                     &rows[i * width..(i + 1) * width],
@@ -869,8 +894,11 @@ where
             air.eval(&mut folder);
             quotient[s + cosets * i] = folder.accumulator * vanishing_inverse;
         }
+        for values in periodic.iter_mut() {
+            ntt.coset_idft(values, shift);
+        }
     }
-    core::mem::drop((periodic_rows, periodic_coefficients, rows));
+    core::mem::drop((periodic, rows));
 
     // The quotient's coefficients, split into chunks of n with telescoping masks:
     // Q_c' = Q_c + X^n b_c - b_{c-1}, so that Σ X^{cn} Q_c' = Q and each Q_c' has degree below 2n.
@@ -1087,12 +1115,12 @@ where
     challenger.observe_algebra_slice(&final_poly);
     let pow_witness = challenger.grind(POW_BITS);
 
-    // Pass 3: recompute the opened rows and their leaf blocks, coset by coset.
+    // Pass 3: recompute the opened rows and their leaf blocks, coset by coset, keeping only the
+    // rows the queries' leaf blocks hold.
     let positions: Vec<usize> = (0..QUERIES)
         .map(|_| challenger.sample_bits(log_lde))
         .collect();
     let mut queries: Vec<Option<Query<H>>> = (0..QUERIES).map(|_| None).collect();
-    let mut rows = vec![Val::ZERO; n * width];
     for s in 0..cosets {
         let wanted: Vec<usize> = (0..QUERIES)
             .filter(|&q| domain.coset_row(positions[q]).0 == s)
@@ -1101,16 +1129,33 @@ where
             continue;
         }
         let shift = domain.shift(s);
-        coset_rows(
+        let mut needed: Vec<usize> = wanted
+            .iter()
+            .flat_map(|&q| domain.block_rows(positions[q]))
+            .collect();
+        needed.sort_unstable();
+        needed.dedup();
+        let mut opened = vec![Val::ZERO; needed.len() * width];
+        coset_columns(
             &coefficients,
             width,
             &randomness,
             &ntt,
             shift,
-            &mut rows,
             &mut mask,
             &mut column,
+            |j, values| {
+                for (k, &r) in needed.iter().enumerate() {
+                    opened[k * width + j] = values[r];
+                }
+            },
         );
+        let row = |r: usize| {
+            let k = needed
+                .binary_search(&r)
+                .expect("needed holds every row of the wanted leaf blocks");
+            &opened[k * width..(k + 1) * width]
+        };
         quotient_rows(&polynomials, &ntt, shift, &mut quotient_coset, &mut scratch);
         for q in wanted {
             let p = positions[q];
@@ -1119,12 +1164,7 @@ where
                 .block_rows(p)
                 .map(|r| {
                     let salt = randomness.salt(&hasher, 0, domain.position(s, r));
-                    hasher.leaf(
-                        rows[r * width..(r + 1) * width]
-                            .iter()
-                            .chain(&salt)
-                            .copied(),
-                    )
+                    hasher.leaf(row(r).iter().chain(&salt).copied())
                 })
                 .collect();
             let quotient_block: Vec<H::Digest> = domain
@@ -1155,7 +1195,7 @@ where
                 })
                 .collect();
             queries[q] = Some(Query {
-                trace_row: rows[i * width..(i + 1) * width].to_vec(),
+                trace_row: row(i).to_vec(),
                 trace_salt: randomness.salt(&hasher, 0, p),
                 trace_path: trace_tree.path(&hasher, p, &trace_block),
                 quotient_row: quotient_coset[i * QUOTIENT_WIDTH..(i + 1) * QUOTIENT_WIDTH].to_vec(),
@@ -1181,22 +1221,43 @@ where
     })
 }
 
-/// The periodic column with `values` over its subgroup, evaluated at `zeta^(n / period)`.
-fn periodic_at(values: &[Val], zeta: Ext, n: usize) -> Ext {
-    let period = values.len();
-    let y = zeta.exp_u64((n / period) as u64);
-    let points: Vec<Val> = Val::two_adic_generator(log2(period))
-        .powers()
-        .take(period)
-        .collect();
-    let inverses = batch_multiplicative_inverse(&points.iter().map(|&x| y - x).collect::<Vec<_>>());
-    let sum: Ext = values
+/// Each periodic column, with its values over a subgroup of its period, evaluated at
+/// `zeta^(n / period)` by the barycentric formula. Columns of one period share its weights.
+fn periodic_at(columns: &[Vec<Val>], zeta: Ext, n: usize) -> Vec<Ext> {
+    let mut weights: Vec<(usize, Vec<Ext>)> = Vec::new();
+    columns
         .iter()
-        .zip(&points)
-        .zip(&inverses)
-        .map(|((&value, &x), &inverse)| inverse * (value * x))
-        .sum();
-    (y.exp_u64(period as u64) - Ext::ONE) * sum * Val::from_usize(period).inverse()
+        .map(|values| {
+            let period = values.len();
+            let index = match weights.iter().position(|(p, _)| *p == period) {
+                Some(index) => index,
+                None => {
+                    let y = zeta.exp_u64((n / period) as u64);
+                    let points: Vec<Val> = Val::two_adic_generator(log2(period))
+                        .powers()
+                        .take(period)
+                        .collect();
+                    let inverses = batch_multiplicative_inverse(
+                        &points.iter().map(|&x| y - x).collect::<Vec<_>>(),
+                    );
+                    let scale =
+                        (y.exp_u64(period as u64) - Ext::ONE) * Val::from_usize(period).inverse();
+                    let column = points
+                        .iter()
+                        .zip(inverses)
+                        .map(|(&x, inverse)| inverse * x * scale)
+                        .collect();
+                    weights.push((period, column));
+                    weights.len() - 1
+                }
+            };
+            values
+                .iter()
+                .zip(&weights[index].1)
+                .map(|(&value, &weight)| weight * value)
+                .sum()
+        })
+        .collect()
 }
 
 /// Checks `proof` that a trace of height `2^log_n` satisfies `air` with `public`.
@@ -1244,11 +1305,7 @@ where
         return false;
     }
     let last_row = trace_root.inverse();
-    let periodic: Vec<Ext> = air
-        .periodic_columns()
-        .iter()
-        .map(|values| periodic_at(values, zeta, n))
-        .collect();
+    let periodic = periodic_at(&air.periodic_columns(), zeta, n);
     let empty: [Ext; 0] = [];
     let mut folder = VerifierFolder {
         main: RowWindow::from_two_rows(&proof.trace_at_zeta, &proof.trace_at_zeta_next),

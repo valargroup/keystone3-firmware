@@ -77,10 +77,10 @@ const CC: usize = 140;
 const SK: usize = LANES * LANE_WIDTH;
 pub(crate) const WIDTH: usize = SK + 16;
 
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 pub(crate) const HEIGHT: usize = 4 * BLOCK;
 /// Offset in a block of the row holding the final `a` and `c` bits.
-const FINAL_ROW: usize = 1 + 4 * ROUNDS;
+pub(crate) const FINAL_ROW: usize = 1 + 4 * ROUNDS;
 /// The row holding the bits of `sk`.
 const SK_BITS_ROW: usize = FINAL_ROW + 1;
 /// Public values: each hash output as 32 limbs of 16 bits.
@@ -94,17 +94,17 @@ const P_SECOND_HALF: usize = 2;
 const P_LOAD: usize = 3;
 const P_SK_BITS: usize = 4;
 /// One per hash: the next row is that block's final row.
-const P_OUTPUT: usize = 5;
+pub(crate) const P_OUTPUT: usize = 5;
 /// Per lane, whether it adds `sk` word 0 to 3.
 const P_MESSAGE: usize = P_OUTPUT + DOMAINS.len();
 /// Per lane, the domain separator if it adds message word 4, else 0.
 const P_DOMAIN: usize = P_MESSAGE + LANES * 4;
-const PERIODIC: usize = P_DOMAIN + LANES;
+pub(crate) const PERIODIC: usize = P_DOMAIN + LANES;
 
 /// The `PRF^expand` AIR over the bits of a 32-byte `sk`, with the three hash outputs as public
 /// values. See the module docs for the layout.
 pub(crate) struct ExpandAir {
-    periodic: Vec<Vec<u32>>,
+    pub(crate) periodic: Vec<Vec<u32>>,
 }
 
 impl ExpandAir {
@@ -192,187 +192,12 @@ impl<AB: AirBuilder> Air<AB> for ExpandAir {
             .iter()
             .map(|&value| value.into())
             .collect();
-        let lane = |row: &[AB::Var], lane: usize| -> Vec<AB::Expr> {
-            row[lane * LANE_WIDTH..(lane + 1) * LANE_WIDTH]
-                .iter()
-                .map(|&cell| cell.into())
-                .collect()
-        };
-        let prev: Vec<Vec<AB::Expr>> = (0..LANES).map(|j| lane(local, j)).collect();
-        let cur: Vec<Vec<AB::Expr>> = (0..LANES).map(|j| lane(next, j)).collect();
-        let sk: Vec<AB::Expr> = local[SK..SK + 16].iter().map(|&c| c.into()).collect();
-
-        let column_first = periodic[P_COLUMN_STEP_FIRST].clone();
-        let diagonal_first = periodic[P_DIAGONAL_STEP_FIRST].clone();
-        let second_half = periodic[P_SECOND_HALF].clone();
-        let first_half = column_first.clone() + diagonal_first.clone();
-        let step = first_half.clone() + second_half.clone();
-        let two16 = AB::Expr::from_u32(1 << 16);
-
-        for j in 0..LANES {
-            let (p, c) = (&prev[j], &cur[j]);
-            // The previous row's `b` and `d` words, rotated as the step that wrote them, and
-            // wired from the lane that holds them. First halves follow a second half (or the
-            // load row, laid out like one) and switch between column and diagonal layout;
-            // second halves continue their own lane.
-            let b_in: Vec<AB::Expr> = (0..64)
-                .map(|k| {
-                    column_first.clone() * prev[(j + 3) % 4][UB + (k + 63) % 64].clone()
-                        + diagonal_first.clone() * prev[(j + 1) % 4][UB + (k + 63) % 64].clone()
-                        + second_half.clone() * p[UB + (k + 24) % 64].clone()
-                })
-                .collect();
-            let d_in: Vec<AB::Expr> = (0..64)
-                .map(|k| {
-                    column_first.clone() * prev[(j + 1) % 4][UD + (k + 16) % 64].clone()
-                        + diagonal_first.clone() * prev[(j + 3) % 4][UD + (k + 16) % 64].clone()
-                        + second_half.clone() * p[UD + (k + 32) % 64].clone()
-                })
-                .collect();
-            let message: Vec<AB::Expr> = (0..4)
-                .map(|l| {
-                    let words = (0..4).fold(AB::Expr::ZERO, |sum, w| {
-                        sum + periodic[P_MESSAGE + j * 4 + w].clone() * sk[4 * w + l].clone()
-                    });
-                    if l == 0 {
-                        words + periodic[P_DOMAIN + j].clone()
-                    } else {
-                        words
-                    }
-                })
-                .collect();
-
-            for l in 0..4 {
-                let bits = 16 * l..16 * l + 16;
-                let carry_in = |carries: usize| {
-                    if l == 0 {
-                        AB::Expr::ZERO
-                    } else {
-                        c[carries + l - 1].clone()
-                    }
-                };
-                // a' = a + b + m, limb by limb; `a` sits in the same lane in every layout.
-                let b_limb = pack::<AB>(bits.clone().map(|k| b_in[k].clone()));
-                builder.assert_zero(
-                    step.clone()
-                        * (c[A + l].clone() + two16.clone() * c[CA + l].clone()
-                            - carry_in(CA)
-                            - p[A + l].clone())
-                        - b_limb
-                        - message[l].clone(),
-                );
-                // a' = u_d ^ d, so each bit of a' is u + d (1 - 2u).
-                builder.assert_zero(
-                    step.clone()
-                        * (c[A + l].clone() - pack::<AB>(bits.clone().map(|k| c[UD + k].clone())))
-                        - pack::<AB>(bits.clone().map(|k| {
-                            d_in[k].clone() * (AB::Expr::ONE - c[UD + k].clone().double())
-                        })),
-                );
-                // c' = c + rotr(u_d, r1), with r1 = 32 in first halves and 16 in second ones.
-                let c_in = first_half.clone() * prev[(j + 2) % 4][C + l].clone()
-                    + second_half.clone() * p[C + l].clone();
-                let d_limb = first_half.clone()
-                    * pack::<AB>(bits.clone().map(|k| c[UD + (k + 32) % 64].clone()))
-                    + second_half.clone()
-                        * pack::<AB>(bits.clone().map(|k| c[UD + (k + 16) % 64].clone()));
-                builder.assert_zero(
-                    step.clone()
-                        * (c[C + l].clone() + two16.clone() * c[CC + l].clone() - carry_in(CC))
-                        - c_in
-                        - d_limb,
-                );
-                // c' = u_b ^ b.
-                builder.assert_zero(
-                    step.clone()
-                        * (c[C + l].clone() - pack::<AB>(bits.clone().map(|k| c[UB + k].clone())))
-                        - pack::<AB>(bits.clone().map(|k| {
-                            b_in[k].clone() * (AB::Expr::ONE - c[UB + k].clone().double())
-                        })),
-                );
-            }
-
-            // Ranges, on every row: carries of the three-term sum are 0 to 2, the others bits.
-            for l in 0..4 {
-                let carry = p[CA + l].clone();
-                builder.assert_zero(
-                    carry.clone() * (carry.clone() - AB::Expr::ONE) * (carry - AB::Expr::TWO),
-                );
-                builder.assert_bool(p[CC + l].clone());
-            }
-            for k in 0..128 {
-                builder.assert_bool(p[UD + k].clone());
-            }
-
-            // The load row holds the initial state as a second half would leave it in diagonal
-            // layout, so the first step needs no special wiring.
-            let load = load_lane(&initial_state(), j);
-            for l in 0..4 {
-                let bits = 16 * l..16 * l + 16;
-                let checks = [
-                    (p[A + l].clone(), load.a),
-                    (p[C + l].clone(), load.c),
-                    (
-                        pack::<AB>(bits.clone().map(|k| p[UD + k].clone())),
-                        load.u_d,
-                    ),
-                    (pack::<AB>(bits.map(|k| p[UB + k].clone())), load.u_b),
-                ];
-                for (value, word) in checks {
-                    let limb = ((word >> (16 * l)) & 0xffff) as u32;
-                    builder
-                        .assert_zero(periodic[P_LOAD].clone() * (value - AB::Expr::from_u32(limb)));
-                }
-            }
-
-            // The final row holds the bits of the last step's a' and c'.
-            let output = (0..DOMAINS.len()).fold(AB::Expr::ZERO, |sum, b| {
-                sum + periodic[P_OUTPUT + b].clone()
-            });
-            for l in 0..4 {
-                let bits = 16 * l..16 * l + 16;
-                for (limb, slot) in [(A, UD), (C, UB)] {
-                    builder.assert_zero(
-                        output.clone()
-                            * (p[limb + l].clone()
-                                - pack::<AB>(bits.clone().map(|k| c[slot + k].clone()))),
-                    );
-                }
-            }
-
-            // sk's bits, one word per lane.
-            for l in 0..4 {
-                let bits = 16 * l..16 * l + 16;
-                builder.assert_zero(
-                    periodic[P_SK_BITS].clone()
-                        * (sk[4 * j + l].clone() - pack::<AB>(bits.map(|k| p[UD + k].clone()))),
-                );
-            }
-        }
-
-        // The output words h ^ v[i] ^ v[i + 8]. After the last diagonal step, lane j holds
-        // v[j], v[4 + (j + 1) % 4], v[8 + (j + 2) % 4] and v[12 + (j + 3) % 4].
-        let h = initial_chaining_value();
+        eval_rounds::<AB>(builder, local, next, &periodic);
         for word in 0..8 {
-            let i = word % 4;
-            let bit = |k: usize| -> AB::Expr {
-                let (x, y) = if word < 4 {
-                    (cur[i][UD + k].clone(), cur[(i + 2) % 4][UB + k].clone())
-                } else {
-                    (
-                        prev[(i + 3) % 4][UB + (k + 63) % 64].clone(),
-                        prev[(i + 1) % 4][UD + (k + 16) % 64].clone(),
-                    )
-                };
-                let xor = x.clone() + y.clone() - (x * y).double();
-                if (h[word] >> k) & 1 == 1 {
-                    AB::Expr::ONE - xor
-                } else {
-                    xor
-                }
-            };
             for l in 0..4 {
-                let limb = pack::<AB>((16 * l..16 * l + 16).map(bit));
+                let limb = pack::<AB>(
+                    (0..16).map(|k| output_bit::<AB>(local, next, 64 * word + 16 * l + k)),
+                );
                 for b in 0..DOMAINS.len() {
                     builder.assert_zero(
                         periodic[P_OUTPUT + b].clone()
@@ -381,11 +206,210 @@ impl<AB: AirBuilder> Air<AB> for ExpandAir {
                 }
             }
         }
+    }
+}
 
-        // sk is the same on every row.
-        for i in 0..16 {
-            builder.assert_eq(next[SK + i], local[SK + i]);
+/// Every constraint of the hashes but the outputs, over this AIR's columns of `local` and `next`
+/// and its periodic values. A wider AIR that uses the outputs reads them with [`output_bit`].
+pub(crate) fn eval_rounds<AB: AirBuilder>(
+    builder: &mut AB,
+    local: &[AB::Var],
+    next: &[AB::Var],
+    periodic: &[AB::Expr],
+) {
+    let lane = |row: &[AB::Var], lane: usize| -> Vec<AB::Expr> {
+        row[lane * LANE_WIDTH..(lane + 1) * LANE_WIDTH]
+            .iter()
+            .map(|&cell| cell.into())
+            .collect()
+    };
+    let prev: Vec<Vec<AB::Expr>> = (0..LANES).map(|j| lane(local, j)).collect();
+    let cur: Vec<Vec<AB::Expr>> = (0..LANES).map(|j| lane(next, j)).collect();
+    let sk: Vec<AB::Expr> = local[SK..SK + 16].iter().map(|&c| c.into()).collect();
+
+    let column_first = periodic[P_COLUMN_STEP_FIRST].clone();
+    let diagonal_first = periodic[P_DIAGONAL_STEP_FIRST].clone();
+    let second_half = periodic[P_SECOND_HALF].clone();
+    let first_half = column_first.clone() + diagonal_first.clone();
+    let step = first_half.clone() + second_half.clone();
+    let two16 = AB::Expr::from_u32(1 << 16);
+
+    for j in 0..LANES {
+        let (p, c) = (&prev[j], &cur[j]);
+        // The previous row's `b` and `d` words, rotated as the step that wrote them, and
+        // wired from the lane that holds them. First halves follow a second half (or the
+        // load row, laid out like one) and switch between column and diagonal layout;
+        // second halves continue their own lane.
+        let b_in: Vec<AB::Expr> = (0..64)
+            .map(|k| {
+                column_first.clone() * prev[(j + 3) % 4][UB + (k + 63) % 64].clone()
+                    + diagonal_first.clone() * prev[(j + 1) % 4][UB + (k + 63) % 64].clone()
+                    + second_half.clone() * p[UB + (k + 24) % 64].clone()
+            })
+            .collect();
+        let d_in: Vec<AB::Expr> = (0..64)
+            .map(|k| {
+                column_first.clone() * prev[(j + 1) % 4][UD + (k + 16) % 64].clone()
+                    + diagonal_first.clone() * prev[(j + 3) % 4][UD + (k + 16) % 64].clone()
+                    + second_half.clone() * p[UD + (k + 32) % 64].clone()
+            })
+            .collect();
+        let message: Vec<AB::Expr> = (0..4)
+            .map(|l| {
+                let words = (0..4).fold(AB::Expr::ZERO, |sum, w| {
+                    sum + periodic[P_MESSAGE + j * 4 + w].clone() * sk[4 * w + l].clone()
+                });
+                if l == 0 {
+                    words + periodic[P_DOMAIN + j].clone()
+                } else {
+                    words
+                }
+            })
+            .collect();
+
+        for l in 0..4 {
+            let bits = 16 * l..16 * l + 16;
+            let carry_in = |carries: usize| {
+                if l == 0 {
+                    AB::Expr::ZERO
+                } else {
+                    c[carries + l - 1].clone()
+                }
+            };
+            // a' = a + b + m, limb by limb; `a` sits in the same lane in every layout.
+            let b_limb = pack::<AB>(bits.clone().map(|k| b_in[k].clone()));
+            builder.assert_zero(
+                step.clone()
+                    * (c[A + l].clone() + two16.clone() * c[CA + l].clone()
+                        - carry_in(CA)
+                        - p[A + l].clone())
+                    - b_limb
+                    - message[l].clone(),
+            );
+            // a' = u_d ^ d, so each bit of a' is u + d (1 - 2u).
+            builder.assert_zero(
+                step.clone()
+                    * (c[A + l].clone() - pack::<AB>(bits.clone().map(|k| c[UD + k].clone())))
+                    - pack::<AB>(
+                        bits.clone().map(|k| {
+                            d_in[k].clone() * (AB::Expr::ONE - c[UD + k].clone().double())
+                        }),
+                    ),
+            );
+            // c' = c + rotr(u_d, r1), with r1 = 32 in first halves and 16 in second ones.
+            let c_in = first_half.clone() * prev[(j + 2) % 4][C + l].clone()
+                + second_half.clone() * p[C + l].clone();
+            let d_limb = first_half.clone()
+                * pack::<AB>(bits.clone().map(|k| c[UD + (k + 32) % 64].clone()))
+                + second_half.clone()
+                    * pack::<AB>(bits.clone().map(|k| c[UD + (k + 16) % 64].clone()));
+            builder.assert_zero(
+                step.clone()
+                    * (c[C + l].clone() + two16.clone() * c[CC + l].clone() - carry_in(CC))
+                    - c_in
+                    - d_limb,
+            );
+            // c' = u_b ^ b.
+            builder.assert_zero(
+                step.clone()
+                    * (c[C + l].clone() - pack::<AB>(bits.clone().map(|k| c[UB + k].clone())))
+                    - pack::<AB>(
+                        bits.clone().map(|k| {
+                            b_in[k].clone() * (AB::Expr::ONE - c[UB + k].clone().double())
+                        }),
+                    ),
+            );
         }
+
+        // Ranges, on every row: carries of the three-term sum are 0 to 2, the others bits.
+        for l in 0..4 {
+            let carry = p[CA + l].clone();
+            builder.assert_zero(
+                carry.clone() * (carry.clone() - AB::Expr::ONE) * (carry - AB::Expr::TWO),
+            );
+            builder.assert_bool(p[CC + l].clone());
+        }
+        for k in 0..128 {
+            builder.assert_bool(p[UD + k].clone());
+        }
+
+        // The load row holds the initial state as a second half would leave it in diagonal
+        // layout, so the first step needs no special wiring.
+        let load = load_lane(&initial_state(), j);
+        for l in 0..4 {
+            let bits = 16 * l..16 * l + 16;
+            let checks = [
+                (p[A + l].clone(), load.a),
+                (p[C + l].clone(), load.c),
+                (
+                    pack::<AB>(bits.clone().map(|k| p[UD + k].clone())),
+                    load.u_d,
+                ),
+                (pack::<AB>(bits.map(|k| p[UB + k].clone())), load.u_b),
+            ];
+            for (value, word) in checks {
+                let limb = ((word >> (16 * l)) & 0xffff) as u32;
+                builder.assert_zero(periodic[P_LOAD].clone() * (value - AB::Expr::from_u32(limb)));
+            }
+        }
+
+        // The final row holds the bits of the last step's a' and c'.
+        let output = (0..DOMAINS.len()).fold(AB::Expr::ZERO, |sum, b| {
+            sum + periodic[P_OUTPUT + b].clone()
+        });
+        for l in 0..4 {
+            let bits = 16 * l..16 * l + 16;
+            for (limb, slot) in [(A, UD), (C, UB)] {
+                builder.assert_zero(
+                    output.clone()
+                        * (p[limb + l].clone()
+                            - pack::<AB>(bits.clone().map(|k| c[slot + k].clone()))),
+                );
+            }
+        }
+
+        // sk's bits, one word per lane.
+        for l in 0..4 {
+            let bits = 16 * l..16 * l + 16;
+            builder.assert_zero(
+                periodic[P_SK_BITS].clone()
+                    * (sk[4 * j + l].clone() - pack::<AB>(bits.map(|k| p[UD + k].clone()))),
+            );
+        }
+    }
+
+    // sk is the same on every row.
+    for i in 0..16 {
+        builder.assert_eq(next[SK + i], local[SK + i]);
+    }
+}
+
+/// Bit `index` of the 512-bit output `h ^ v[0..8] ^ v[8..16]`, on the transition into a block's
+/// final row. After the last diagonal step, lane `j` holds `v[j]`, `v[4 + (j + 1) % 4]`,
+/// `v[8 + (j + 2) % 4]` and `v[12 + (j + 3) % 4]`.
+pub(crate) fn output_bit<AB: AirBuilder>(
+    local: &[AB::Var],
+    next: &[AB::Var],
+    index: usize,
+) -> AB::Expr {
+    let (word, k) = (index / 64, index % 64);
+    let i = word % 4;
+    let cell = |row: &[AB::Var], lane: usize, column: usize| -> AB::Expr {
+        row[lane * LANE_WIDTH + column].into()
+    };
+    let (x, y) = if word < 4 {
+        (cell(next, i, UD + k), cell(next, (i + 2) % 4, UB + k))
+    } else {
+        (
+            cell(local, (i + 3) % 4, UB + (k + 63) % 64),
+            cell(local, (i + 1) % 4, UD + (k + 16) % 64),
+        )
+    };
+    let xor = x.clone() + y.clone() - (x * y).double();
+    if (initial_chaining_value()[word] >> k) & 1 == 1 {
+        AB::Expr::ONE - xor
+    } else {
+        xor
     }
 }
 
@@ -438,26 +462,40 @@ fn load_lane(v: &[u64; 16], j: usize) -> Lane {
 /// The trace proving `PRF^expand_sk(t)` for each `t` in [`DOMAINS`], and the outputs as public
 /// values.
 pub(crate) fn trace<F: Field>(sk: &[u8; 32]) -> (RowMajorMatrix<F>, Vec<F>) {
-    let mut values = vec![0u64; HEIGHT * WIDTH];
-    let mut public = Vec::with_capacity(PUBLIC_VALUES);
+    let mut values = vec![F::ZERO; HEIGHT * WIDTH];
+    let outputs = fill(sk, &mut values, WIDTH);
+    let public = outputs
+        .iter()
+        .flat_map(|out| {
+            out.chunks(2)
+                .map(|pair| F::from_u16(u16::from_le_bytes([pair[0], pair[1]])))
+        })
+        .collect();
+    (RowMajorMatrix::new(values, WIDTH), public)
+}
+
+/// Writes this AIR's columns, the first [`WIDTH`], of a row-major trace `width` wide, and returns
+/// the three hash outputs.
+pub(crate) fn fill<F: Field>(sk: &[u8; 32], values: &mut [F], width: usize) -> [[u8; 64]; 3] {
+    let mut outputs = [[0u8; 64]; 3];
     let words: [u64; 4] = core::array::from_fn(|w| {
         u64::from_le_bytes(sk[8 * w..8 * w + 8].try_into().expect("8 bytes"))
     });
     for row in 0..HEIGHT {
         for (w, word) in words.iter().enumerate() {
             for l in 0..4 {
-                values[row * WIDTH + SK + 4 * w + l] = (word >> (16 * l)) & 0xffff;
+                values[row * width + SK + 4 * w + l] = F::from_u64((word >> (16 * l)) & 0xffff);
             }
         }
     }
-    let set_bits = |values: &mut [u64], row: usize, column: usize, word: u64| {
+    let set_bits = |values: &mut [F], row: usize, column: usize, word: u64| {
         for k in 0..64 {
-            values[row * WIDTH + column + k] = (word >> k) & 1;
+            values[row * width + column + k] = F::from_u64((word >> k) & 1);
         }
     };
-    let set_limbs = |values: &mut [u64], row: usize, column: usize, word: u64| {
+    let set_limbs = |values: &mut [F], row: usize, column: usize, word: u64| {
         for l in 0..4 {
-            values[row * WIDTH + column + l] = (word >> (16 * l)) & 0xffff;
+            values[row * width + column + l] = F::from_u64((word >> (16 * l)) & 0xffff);
         }
     };
 
@@ -470,10 +508,10 @@ pub(crate) fn trace<F: Field>(sk: &[u8; 32]) -> (RowMajorMatrix<F>, Vec<F>) {
         for j in 0..LANES {
             let lane = load_lane(&v, j);
             let base = j * LANE_WIDTH;
-            set_limbs(&mut values, start, base + A, lane.a);
-            set_limbs(&mut values, start, base + C, lane.c);
-            set_bits(&mut values, start, base + UD, lane.u_d);
-            set_bits(&mut values, start, base + UB, lane.u_b);
+            set_limbs(values, start, base + A, lane.a);
+            set_limbs(values, start, base + C, lane.c);
+            set_bits(values, start, base + UD, lane.u_d);
+            set_bits(values, start, base + UB, lane.u_b);
         }
         for round in 0..ROUNDS {
             for step in 0..4 {
@@ -494,13 +532,13 @@ pub(crate) fn trace<F: Field>(sk: &[u8; 32]) -> (RowMajorMatrix<F>, Vec<F>) {
                     let u_b = b ^ c2;
                     let b2 = u_b.rotate_right(r2);
                     let base = j * LANE_WIDTH;
-                    set_limbs(&mut values, row, base + A, a2);
-                    set_limbs(&mut values, row, base + C, c2);
-                    set_bits(&mut values, row, base + UD, u_d);
-                    set_bits(&mut values, row, base + UB, u_b);
+                    set_limbs(values, row, base + A, a2);
+                    set_limbs(values, row, base + C, c2);
+                    set_bits(values, row, base + UD, u_d);
+                    set_bits(values, row, base + UB, u_b);
                     for l in 0..4 {
-                        values[row * WIDTH + base + CA + l] = carries_a[l];
-                        values[row * WIDTH + base + CC + l] = carries_c[l];
+                        values[row * width + base + CA + l] = F::from_u64(carries_a[l]);
+                        values[row * width + base + CC + l] = F::from_u64(carries_c[l]);
                     }
                     [v[index[0]], v[index[1]], v[index[2]], v[index[3]]] = [a2, b2, c2, d2];
                 }
@@ -508,20 +546,19 @@ pub(crate) fn trace<F: Field>(sk: &[u8; 32]) -> (RowMajorMatrix<F>, Vec<F>) {
         }
         let row = start + FINAL_ROW;
         for j in 0..LANES {
-            set_bits(&mut values, row, j * LANE_WIDTH + UD, v[j]);
-            set_bits(&mut values, row, j * LANE_WIDTH + UB, v[8 + (j + 2) % 4]);
+            set_bits(values, row, j * LANE_WIDTH + UD, v[j]);
+            set_bits(values, row, j * LANE_WIDTH + UB, v[8 + (j + 2) % 4]);
         }
         let h = initial_chaining_value();
         for i in 0..8 {
-            let out = h[i] ^ v[i] ^ v[i + 8];
-            public.extend((0..4).map(|l| F::from_u64((out >> (16 * l)) & 0xffff)));
+            outputs[block][8 * i..8 * i + 8]
+                .copy_from_slice(&(h[i] ^ v[i] ^ v[i + 8]).to_le_bytes());
         }
     }
     for (w, word) in words.iter().enumerate() {
-        set_bits(&mut values, SK_BITS_ROW, w * LANE_WIDTH + UD, *word);
+        set_bits(values, SK_BITS_ROW, w * LANE_WIDTH + UD, *word);
     }
-    let values = values.into_iter().map(F::from_u64).collect();
-    (RowMajorMatrix::new(values, WIDTH), public)
+    outputs
 }
 
 /// The wrapping sum of `terms` and the carry out of each 16-bit limb.

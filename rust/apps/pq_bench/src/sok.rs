@@ -3,15 +3,16 @@
 //! After the Recovery Protocol switch, spending a legacy Ironwood note needs `SoK^sk`: a
 //! zero-knowledge proof of knowing the `sk` that `ak = [H^ask(sk)] G`, `nk = H^nk(sk)` and
 //! `rivk_ext = H^rivk_legacy(sk)` come from, bound to the transaction's sighash. That is three
-//! BLAKE2b-512 compressions and one fixed-base Pallas scalar multiplication. No circuit for it
-//! exists yet, so these rows prove a placeholder AIR sized like our estimate of one, with the
-//! prover a real one would plausibly use: a Plonky3 STARK over KoalaBear with hiding FRI, since
-//! the proof goes to the host wallet and must not leak `sk`. Prover time and memory depend on the
-//! trace's size and constraint mix, not on what the constraints mean.
+//! BLAKE2b-512 compressions and one fixed-base Pallas scalar multiplication. The stand-in rows
+//! prove a placeholder AIR sized like our first estimate of a circuit, with the prover a real one
+//! would plausibly use: a Plonky3 STARK over KoalaBear with hiding FRI, since the proof goes to the
+//! host wallet and must not leak `sk`. Prover time and memory depend on the trace's size and
+//! constraint mix, not on what the constraints mean. The `SokExpand` rows prove the real hashes,
+//! and the `SokFull` rows the whole statement (see [`statement`]).
 //!
 //! See `docs/PQ_BENCH.md` for the size estimate behind each row.
 
-use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, format, string::String, vec::Vec};
 use core::cell::Cell;
 
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
@@ -36,6 +37,8 @@ use crate::{Bench, Step};
 
 mod blake2b;
 mod lowmem;
+mod pallas;
+mod statement;
 
 /// Most trace columns. Narrow enough that a proof, which opens about 100 rows, stays a few
 /// hundred KB; larger traces grow taller instead.
@@ -111,6 +114,8 @@ enum SokAir {
     StandIn(StandInAir),
     /// The three `PRF^expand` hashes `SoK^sk` starts with; see [`blake2b`].
     Expand(blake2b::ExpandAir),
+    /// All of `SoK^sk`; see [`statement`].
+    Full(Box<statement::SokSkAir>),
 }
 
 impl<F: PrimeCharacteristicRing> BaseAir<F> for SokAir {
@@ -118,6 +123,7 @@ impl<F: PrimeCharacteristicRing> BaseAir<F> for SokAir {
         match self {
             SokAir::StandIn(air) => <StandInAir as BaseAir<F>>::width(air),
             SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::width(air),
+            SokAir::Full(air) => <statement::SokSkAir as BaseAir<F>>::width(air),
         }
     }
 
@@ -125,6 +131,7 @@ impl<F: PrimeCharacteristicRing> BaseAir<F> for SokAir {
         match self {
             SokAir::StandIn(air) => <StandInAir as BaseAir<F>>::num_public_values(air),
             SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::num_public_values(air),
+            SokAir::Full(air) => <statement::SokSkAir as BaseAir<F>>::num_public_values(air),
         }
     }
 
@@ -132,6 +139,7 @@ impl<F: PrimeCharacteristicRing> BaseAir<F> for SokAir {
         match self {
             SokAir::StandIn(_) => 0,
             SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::num_periodic_columns(air),
+            SokAir::Full(air) => <statement::SokSkAir as BaseAir<F>>::num_periodic_columns(air),
         }
     }
 
@@ -139,6 +147,7 @@ impl<F: PrimeCharacteristicRing> BaseAir<F> for SokAir {
         match self {
             SokAir::StandIn(_) => Cow::Borrowed(&[]),
             SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::periodic_columns(air),
+            SokAir::Full(air) => <statement::SokSkAir as BaseAir<F>>::periodic_columns(air),
         }
     }
 }
@@ -148,6 +157,7 @@ impl<AB: AirBuilder> Air<AB> for SokAir {
         match self {
             SokAir::StandIn(air) => air.eval(builder),
             SokAir::Expand(air) => air.eval(builder),
+            SokAir::Full(air) => air.eval(builder),
         }
     }
 }
@@ -268,6 +278,16 @@ impl Sok {
         }
     }
 
+    /// All of `SoK^sk`, for a random `sk` and sighash; see [`statement`].
+    pub(crate) fn full(prover: SokProver) -> Self {
+        Self {
+            rows: blake2b::HEIGHT,
+            air: SokAir::Full(Box::new(statement::SokSkAir::new())),
+            prover,
+            proof_bytes: Cell::new(0),
+        }
+    }
+
     fn width(&self) -> usize {
         <SokAir as BaseAir<Val>>::width(&self.air)
     }
@@ -332,6 +352,14 @@ impl Bench for Sok {
                 let mut sk = [0u8; 32];
                 StdRng::seed_from_u64(u64::from(iteration)).fill_bytes(&mut sk);
                 blake2b::trace(&sk)
+            }
+            SokAir::Full(air) => {
+                let mut rng = StdRng::seed_from_u64(u64::from(iteration));
+                let (mut sk, mut sighash) = ([0u8; 32], [0u8; 32]);
+                rng.fill_bytes(&mut sk);
+                rng.fill_bytes(&mut sighash);
+                let (values, public) = statement::trace(air, &sk, &sighash);
+                (RowMajorMatrix::new(values, statement::WIDTH), public)
             }
         };
         (

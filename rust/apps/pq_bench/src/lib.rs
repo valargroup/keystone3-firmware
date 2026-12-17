@@ -61,10 +61,13 @@ pub enum Scheme {
     /// The real first part of `SoK^sk`: a zero-knowledge Plonky3 proof of the three BLAKE2b
     /// `PRF^expand` hashes of `sk`, with `hash` for its commitments.
     SokExpand { prover: SokProver },
+    /// All of `SoK^sk`: a zero-knowledge proof of `sk`'s three hashes, the reductions and
+    /// `[ask] G`, against public `ak`, `nk`, `rivk_ext` and a sighash.
+    SokFull { prover: SokProver },
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 17] = [
+    pub const ALL: [Scheme; 19] = [
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
@@ -114,11 +117,17 @@ impl Scheme {
         Scheme::SokExpand {
             prover: SokProver::LowMemBlake3,
         },
+        Scheme::SokFull {
+            prover: SokProver::LowMem,
+        },
+        Scheme::SokFull {
+            prover: SokProver::LowMemBlake3,
+        },
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
     /// for measuring on the host with the `heap_need` example.
-    pub const HOST_ONLY: [Scheme; 6] = [
+    pub const HOST_ONLY: [Scheme; 7] = [
         Scheme::Sok {
             log_cells: 17,
             prover: SokProver::Poseidon2,
@@ -141,6 +150,9 @@ impl Scheme {
         Scheme::Sok {
             log_cells: 19,
             prover: SokProver::LowMem,
+        },
+        Scheme::SokFull {
+            prover: SokProver::Poseidon2,
         },
     ];
 
@@ -195,6 +207,13 @@ impl Scheme {
             Scheme::SokExpand {
                 prover: SokProver::LowMemBlake3,
             } => c"sok-sk prf x3 lowmem b3",
+            Scheme::SokFull {
+                prover: SokProver::LowMem,
+            } => c"sok-sk full lowmem",
+            Scheme::SokFull {
+                prover: SokProver::LowMemBlake3,
+            } => c"sok-sk full lowmem b3",
+            Scheme::SokFull { .. } => c"sok-sk full",
         }
     }
 
@@ -208,7 +227,8 @@ impl Scheme {
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
             | Scheme::Sok { .. }
-            | Scheme::SokExpand { .. } => None,
+            | Scheme::SokExpand { .. }
+            | Scheme::SokFull { .. } => None,
         }
     }
 
@@ -220,14 +240,18 @@ impl Scheme {
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
             | Scheme::Sok { .. }
-            | Scheme::SokExpand { .. } => None,
+            | Scheme::SokExpand { .. }
+            | Scheme::SokFull { .. } => None,
         }
     }
 
     /// Whether the row times a proof rather than a signature, so the screen names its steps
     /// witness, prove and verify.
     pub fn is_proof(self) -> bool {
-        matches!(self, Scheme::Sok { .. } | Scheme::SokExpand { .. })
+        matches!(
+            self,
+            Scheme::Sok { .. } | Scheme::SokExpand { .. } | Scheme::SokFull { .. }
+        )
     }
 
     /// Runs `iterations` key generations, signatures and verifications. `progress` is called
@@ -261,6 +285,7 @@ impl Scheme {
             Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
             Scheme::Sok { log_cells, prover } => run.measure(&sok::Sok::new(log_cells, prover)),
             Scheme::SokExpand { prover } => run.measure(&sok::Sok::expand(prover)),
+            Scheme::SokFull { prover } => run.measure(&sok::Sok::full(prover)),
         }
     }
 }
