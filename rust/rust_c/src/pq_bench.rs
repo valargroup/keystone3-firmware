@@ -61,6 +61,15 @@ pub extern "C" fn pq_bench_scheme_block_bytes(scheme: u32) -> u32 {
         .unwrap_or(0)
 }
 
+/// Whether the scheme's row times a proof (witness, prove, verify) rather than a signature;
+/// false for an unknown index.
+#[no_mangle]
+pub extern "C" fn pq_bench_scheme_is_proof(scheme: u32) -> bool {
+    Scheme::ALL
+        .get(scheme as usize)
+        .is_some_and(|scheme| scheme.is_proof())
+}
+
 /// Times `iterations` key generations, signatures and verifications of one scheme.
 ///
 /// `now_ns` returns a monotonic time in nanoseconds. `progress(step, iteration)` is called

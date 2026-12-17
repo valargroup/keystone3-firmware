@@ -20,6 +20,9 @@ use core::ffi::CStr;
 use sha2::Digest;
 use zpq_sha2_160 as bonsai;
 
+mod sok;
+pub use sok::SokHash;
+
 /// The schemes in the order the C side lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scheme {
@@ -51,10 +54,14 @@ pub enum Scheme {
     /// Bonsai (ZPQ-SHA2-160). Regular keys build a 512-leaf top tree, as hardware wallets and
     /// phones do; custody keys build all 65,536 leaves, as busy servers do.
     Bonsai { custody: bool },
+    /// A stand-in for proving ZIP 2005's `SoK^sk` (see the `sok` module): a zero-knowledge
+    /// Plonky3 proof over a trace of `2^log_cells` cells, with `hash` for its commitments. Its
+    /// keygen builds the witness, sign proves and verify checks the proof.
+    Sok { log_cells: u8, hash: SokHash },
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 11] = [
+    pub const ALL: [Scheme; 15] = [
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
@@ -77,8 +84,44 @@ impl Scheme {
             kept: 8,
             recompute: 4,
         },
-        // Last, since its key setup takes minutes.
+        // Last of the signatures, since its key setup takes minutes.
         Scheme::Bonsai { custody: true },
+        // After the signatures, so earlier rows keep their indexes in the saved results.
+        // Fractions of our SoK^sk size estimate (2^19 cells) that fit in the device's PSRAM, so
+        // the times show how proving scales; see HOST_ONLY for the rest.
+        Scheme::Sok {
+            log_cells: 14,
+            hash: SokHash::Poseidon2,
+        },
+        Scheme::Sok {
+            log_cells: 15,
+            hash: SokHash::Poseidon2,
+        },
+        Scheme::Sok {
+            log_cells: 16,
+            hash: SokHash::Poseidon2,
+        },
+        Scheme::Sok {
+            log_cells: 16,
+            hash: SokHash::Blake3,
+        },
+    ];
+
+    /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
+    /// for measuring on the host with the `heap_need` example.
+    pub const HOST_ONLY: [Scheme; 3] = [
+        Scheme::Sok {
+            log_cells: 17,
+            hash: SokHash::Poseidon2,
+        },
+        Scheme::Sok {
+            log_cells: 18,
+            hash: SokHash::Poseidon2,
+        },
+        Scheme::Sok {
+            log_cells: 19,
+            hash: SokHash::Poseidon2,
+        },
     ];
 
     /// A short name that fits a table row on the device screen, NUL-terminated for C.
@@ -108,6 +151,16 @@ impl Scheme {
             Scheme::BonsaiCore => c"bonsai SHA-512 core",
             Scheme::Bonsai { custody: false } => c"bonsai regular",
             Scheme::Bonsai { custody: true } => c"bonsai custody",
+            Scheme::Sok { log_cells, hash } => match (log_cells, hash) {
+                (14, SokHash::Poseidon2) => c"sok-sk 1/32x",
+                (15, SokHash::Poseidon2) => c"sok-sk 1/16x",
+                (16, SokHash::Poseidon2) => c"sok-sk 1/8x",
+                (16, SokHash::Blake3) => c"sok-sk 1/8x blake3",
+                (17, SokHash::Poseidon2) => c"sok-sk 1/4x",
+                (18, SokHash::Poseidon2) => c"sok-sk 1/2x",
+                (19, SokHash::Poseidon2) => c"sok-sk 1x",
+                _ => c"sok-sk (unlisted)",
+            },
         }
     }
 
@@ -118,7 +171,7 @@ impl Scheme {
             Scheme::Sha256 | Scheme::Sha512 => Some(HASH_BLOCKS),
             Scheme::BonsaiF | Scheme::BonsaiT2 | Scheme::BonsaiCore => Some(BONSAI_HASH_CALLS),
             Scheme::BonsaiT53 => Some(BONSAI_T53_CALLS * 9),
-            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } => None,
+            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } | Scheme::Sok { .. } => None,
         }
     }
 
@@ -127,8 +180,14 @@ impl Scheme {
         match self {
             Scheme::Sha256 | Scheme::BonsaiF => Some(64),
             Scheme::Sha512 | Scheme::BonsaiT2 | Scheme::BonsaiT53 | Scheme::BonsaiCore => Some(128),
-            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } => None,
+            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } | Scheme::Sok { .. } => None,
         }
+    }
+
+    /// Whether the row times a proof rather than a signature, so the screen names its steps
+    /// witness, prove and verify.
+    pub fn is_proof(self) -> bool {
+        matches!(self, Scheme::Sok { .. })
     }
 
     /// Runs `iterations` key generations, signatures and verifications. `progress` is called
@@ -160,6 +219,7 @@ impl Scheme {
             Scheme::BonsaiT53 => run.measure(&BonsaiHash::T { nodes: 53 }),
             Scheme::BonsaiCore => run.measure(&BonsaiHash::Core),
             Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
+            Scheme::Sok { log_cells, hash } => run.measure(&sok::Sok::new(log_cells, hash)),
         }
     }
 }
@@ -720,8 +780,9 @@ mod tests {
     #[test]
     fn every_scheme_signs_and_verifies() {
         for scheme in Scheme::ALL {
-            // A custody key builds 65,536 one-time keys, so one round is enough.
-            let iterations = if scheme == (Scheme::Bonsai { custody: true }) {
+            // A custody key builds 65,536 one-time keys and the proofs are slow without
+            // optimizations, so one round of those is enough.
+            let iterations = if scheme == (Scheme::Bonsai { custody: true }) || scheme.is_proof() {
                 1
             } else {
                 2
@@ -767,6 +828,11 @@ mod tests {
                 } else {
                     assert!(checks.is_empty());
                 }
+            } else if scheme.is_proof() {
+                // One line for the prove step, with the proof's size.
+                assert_eq!(lines.len(), 1, "{:?}", scheme.name());
+                assert!(lines[0].contains(" sign ") && lines[0].contains("proof_bytes="));
+                assert!(report.signature_bytes > 0, "{:?}", scheme.name());
             } else {
                 assert!(lines.is_empty(), "{:?}", scheme.name());
             }

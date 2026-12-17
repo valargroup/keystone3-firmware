@@ -1,6 +1,7 @@
 //! Measures how much stack each scheme needs on the host, to size the device's stack: fills
 //! unused stack below the current frame with a pattern, runs the scheme once, then finds the
-//! deepest byte the run overwrote. `stack_need` prints one line per scheme.
+//! deepest byte the run overwrote. `stack_need` prints one line per scheme, or only for schemes
+//! whose name starts with its argument (`stack_need sok`).
 
 use app_pq_bench::Scheme;
 
@@ -35,7 +36,11 @@ fn measure(scheme: Scheme) -> usize {
 }
 
 fn main() {
+    let only = std::env::args().nth(1).unwrap_or_default();
     for scheme in Scheme::ALL {
+        if !scheme.name().to_str().unwrap().starts_with(only.as_str()) {
+            continue;
+        }
         let used = std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || measure(scheme))

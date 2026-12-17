@@ -1,5 +1,6 @@
 //! Measures the most heap each scheme holds at once on the host, to tell whether its working
-//! memory fits in the device's on-chip RAM. `heap_need` prints one line per scheme.
+//! memory fits in the device's on-chip RAM. `heap_need` prints one line per scheme, or only for
+//! schemes whose name starts with its argument (`heap_need sok`), with the host's time per step.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,11 +29,16 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 fn main() {
-    for scheme in Scheme::ALL {
+    let only = std::env::args().nth(1).unwrap_or_default();
+    for scheme in Scheme::ALL.into_iter().chain(Scheme::HOST_ONLY) {
+        let name = scheme.name().to_str().unwrap();
+        if !name.starts_with(only.as_str()) {
+            continue;
+        }
         let before = LIVE.load(Ordering::Relaxed);
         PEAK.store(before, Ordering::Relaxed);
         let start = std::time::Instant::now();
-        scheme
+        let report = scheme
             .run(
                 1,
                 &mut || start.elapsed().as_nanos() as u64,
@@ -40,10 +46,14 @@ fn main() {
                 &mut |_| {},
             )
             .unwrap();
+        let ms = |stats: app_pq_bench::Stats| stats.median_ns / 1_000_000;
         println!(
-            "{:28} {:>4} KB",
-            scheme.name().to_str().unwrap(),
-            (PEAK.load(Ordering::Relaxed) - before).div_ceil(1024)
+            "{name:28} {:>6} KB   keygen {} ms, sign {} ms, verify {} ms, signature {} bytes",
+            (PEAK.load(Ordering::Relaxed) - before).div_ceil(1024),
+            ms(report.keygen),
+            ms(report.sign),
+            ms(report.verify),
+            report.signature_bytes,
         );
     }
 }

@@ -14,6 +14,7 @@ verification of hash-based signatures on the device:
 | `bonsai regular` | Bonsai (ZPQ-SHA2-160), the scheme the Zcash PQ transparent ZIP proposes: 7,812-byte signatures, 40-byte public keys. A regular key builds a 512-leaf top tree, as hardware wallets and phones do | `zpq-sha2-160` from valargroup/bonsai with its `trace` and `sha512-m4-asm` features |
 | `bonsai custody` | The same scheme with a custody key, which builds all 65,536 top-tree leaves, as busy servers do. Its key setup takes minutes, so it is last | `zpq-sha2-160` |
 | `lean192 wots h20 b8`, `... cache-2`, `... cache-4` | The experimental 192-bit leanSphincs family over SHA2 (SHA-256 for chain steps, SHA-512 for multi-node hashes) with the WOTS forest as the few-time signature: one tree of height 20 (2^24 signatures, sphincs.art's lowest lifetime) pruned to a kept subtree of 2^8 leaves. The plain row keeps the whole kept subtree in memory; `cache-2` and `cache-4` drop its bottom 2 or 4 levels and regenerate them on each signature, using less memory for more signing work. Its security is not proved; see sphincs.art | `sphincs::level192` from valargroup/sphincs.art |
+| `sok-sk 1/32x`, `1/16x`, `1/8x`, `1/8x blake3` | Not a signature: a stand-in for the zero-knowledge proof ZIP 2005's Recovery Protocol asks of a legacy Ironwood key (`SoK^sk`), at fractions of its estimated size. Keygen builds the witness trace, sign proves and verify checks. See "SoK^sk stand-in" below | Plonky3 0.8 (`p3-uni-stark`, hiding FRI over KoalaBear) |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
@@ -29,6 +30,61 @@ the experimental 192-bit family and its bounded tree cache from branch
 `roman/mac/codex/192-bit-configurations` (commit 091607b), plus changes that let it build without
 std and use the RustCrypto 0.10 releases of `sha2`, `sha3` and `hmac` instead of 0.11, which this
 workspace cannot link. Its signatures match the family's known-answer vectors.
+
+## SoK^sk stand-in
+
+After the Recovery Protocol switch, spending a legacy Ironwood note needs `SoK^sk`, a
+zero-knowledge proof that the prover knows the `sk` behind `ak`, `nk` and `rivk_ext`, bound to the
+sighash (ZIP 2005, "Proposed Recovery Statement"). Proving it is three BLAKE2b-512 compressions and
+one fixed-base Pallas scalar multiplication. The host wallet would prove everything else, so this
+part decides whether a hardware wallet can recover without handing `sk` to the host.
+
+No circuit for it exists yet. The `sok-sk` rows instead prove a placeholder AIR of a chosen size
+with the prover a real one would plausibly use: a Plonky3 STARK over KoalaBear with hiding FRI,
+since the proof goes to the host and must not leak `sk`. Plonky3's zk benchmark settings apply
+(blowup 4, 100 queries, 16-bit query and 10-bit batch grinding), with Poseidon2 for commitments,
+as a proof checked inside the Recovery Statement would need. The `blake3` row swaps in BLAKE3 to
+show what the hash costs on this CPU. Prover time and memory depend on the trace size and
+constraint mix, not on what the constraints mean. The placeholder is mostly booleanity checks
+plus a degree-3 product and a transition per group of eight columns, like a hash or
+limb-arithmetic AIR.
+
+**Size estimate (1x = 2^19 cells).** Plonky3's Blake3 AIR spends 9,168 cells per compression.
+The same layout for BLAKE2b (64-bit words, 12 rounds) is about 28,700, so three compressions are
+about 86k cells. The scalar multiplication over 4-bit windows is 63 affine additions of three
+non-native multiplications mod q. With 8-bit limbs (so limb products fit the 31-bit field) and
+bit-decomposed range checks, that is about 1,600 cells per multiplication, about 300k for the
+additions plus about 70k to select window points. The three 512-bit reductions add about 6k. The
+total of about 460k rounds up to 2^19. Range checks by lookup instead of bit decomposition would
+cut the curve part by about 2.5x, toward 2^18.
+
+**Rows.** A hiding commitment masks each opened row, and Plonky3 refuses traces under 216 rows
+for 100 queries, so every trace here is at least 256 rows tall. The device rows keep 256 rows and
+grow wider: 64, 128 and 256 columns (2^14, 2^15 and 2^16 cells). Larger sizes don't fit in the
+8 MB of PSRAM, so they are host-only (`Scheme::HOST_ONLY`) and grow taller at 256 columns.
+
+**Host numbers** (Apple M3 Ultra, one thread, `cargo run --release -p app_pq_bench --example
+heap_need -- sok`):
+
+| Row | Cells | Peak heap | Prove | Verify | Proof |
+|---|---:|---:|---:|---:|---:|
+| `sok-sk 1/32x` | 2^14 | 2.6 MB | 37 ms | 4 ms | 159 KB |
+| `sok-sk 1/16x` | 2^15 | 3.1 MB | 22 ms | 4 ms | 185 KB |
+| `sok-sk 1/8x` | 2^16 | 4.1 MB | 22 ms | 5 ms | 239 KB |
+| `sok-sk 1/8x blake3` | 2^16 | 4.1 MB | 9 ms | 1 ms | 237 KB |
+| `sok-sk 1/4x` (host only) | 2^17 | 7.8 MB | 43 ms | 6 ms | 265 KB |
+| `sok-sk 1/2x` (host only) | 2^18 | 15.1 MB | 75 ms | 6 ms | 289 KB |
+| `sok-sk 1x` (host only) | 2^19 | 29.5 MB | 153 ms | 7 ms | 315 KB |
+
+Each time includes FRI's proof-of-work grinding, about 2^16 Poseidon2 (or BLAKE3) hashes
+expected but random from run to run, which is why `1/32x` can take longer than `1/16x`. Run a row
+several times and compare medians.
+
+The prover holds the trace, its masked copy at twice the height, and their commitment at four
+times that, about 60 bytes per trace cell at its peak. At 1x that is about 30 MB, close to four
+times the device's PSRAM, so a stock Plonky3 zk prover cannot prove the estimate on the device at
+any speed. The device rows measure how the time scales, to estimate what a prover built to fit
+would take. A proof of 150 to 320 KB would also have to reach the host by animated QR.
 
 ## Running it
 

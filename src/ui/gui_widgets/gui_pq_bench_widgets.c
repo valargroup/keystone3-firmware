@@ -72,6 +72,11 @@ static void FormatRow(char *out, size_t outLen, const PqBenchRecord_t *record, u
     FormatDuration(keygen, sizeof(keygen), result->report.keygen.median_ns);
     FormatDuration(sign, sizeof(sign), result->report.sign.median_ns);
     FormatDuration(verify, sizeof(verify), result->report.verify.median_ns);
+    if (pq_bench_scheme_is_proof(scheme)) {
+        snprintf(out, outLen, "witness %s, prove %s, verify %s, proof %lu KB", keygen, sign, verify,
+                 (unsigned long)(result->report.signature_bytes + 1023) / 1024);
+        return;
+    }
     if (result->report.iterations > 1) {
         snprintf(out, outLen, "keygen %s, sign %s, verify %s (median of %lu)", keygen, sign, verify,
                  (unsigned long)result->report.iterations);
