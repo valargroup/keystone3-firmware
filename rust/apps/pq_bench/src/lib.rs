@@ -21,7 +21,7 @@ use sha2::Digest;
 use zpq_sha2_160 as bonsai;
 
 mod sok;
-pub use sok::SokHash;
+pub use sok::SokProver;
 
 /// The schemes in the order the C side lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,10 @@ pub enum Scheme {
     /// A stand-in for proving ZIP 2005's `SoK^sk` (see the `sok` module): a zero-knowledge
     /// Plonky3 proof over a trace of `2^log_cells` cells, with `hash` for its commitments. Its
     /// keygen builds the witness, sign proves and verify checks the proof.
-    Sok { log_cells: u8, hash: SokHash },
+    Sok { log_cells: u8, prover: SokProver },
+    /// The real first part of `SoK^sk`: a zero-knowledge Plonky3 proof of the three BLAKE2b
+    /// `PRF^expand` hashes of `sk`, with `hash` for its commitments.
+    SokExpand { prover: SokProver },
 }
 
 impl Scheme {
@@ -91,36 +94,50 @@ impl Scheme {
         // the times show how proving scales; see HOST_ONLY for the rest.
         Scheme::Sok {
             log_cells: 14,
-            hash: SokHash::Poseidon2,
+            prover: SokProver::Poseidon2,
         },
         Scheme::Sok {
             log_cells: 15,
-            hash: SokHash::Poseidon2,
+            prover: SokProver::Poseidon2,
         },
         Scheme::Sok {
             log_cells: 16,
-            hash: SokHash::Poseidon2,
+            prover: SokProver::Poseidon2,
         },
         Scheme::Sok {
             log_cells: 16,
-            hash: SokHash::Blake3,
+            prover: SokProver::Blake3,
         },
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
     /// for measuring on the host with the `heap_need` example.
-    pub const HOST_ONLY: [Scheme; 3] = [
+    pub const HOST_ONLY: [Scheme; 7] = [
         Scheme::Sok {
             log_cells: 17,
-            hash: SokHash::Poseidon2,
+            prover: SokProver::Poseidon2,
         },
         Scheme::Sok {
             log_cells: 18,
-            hash: SokHash::Poseidon2,
+            prover: SokProver::Poseidon2,
         },
         Scheme::Sok {
             log_cells: 19,
-            hash: SokHash::Poseidon2,
+            prover: SokProver::Poseidon2,
+        },
+        Scheme::SokExpand {
+            prover: SokProver::Poseidon2,
+        },
+        Scheme::SokExpand {
+            prover: SokProver::LowMem,
+        },
+        Scheme::Sok {
+            log_cells: 18,
+            prover: SokProver::LowMem,
+        },
+        Scheme::Sok {
+            log_cells: 19,
+            prover: SokProver::LowMem,
         },
     ];
 
@@ -151,16 +168,27 @@ impl Scheme {
             Scheme::BonsaiCore => c"bonsai SHA-512 core",
             Scheme::Bonsai { custody: false } => c"bonsai regular",
             Scheme::Bonsai { custody: true } => c"bonsai custody",
-            Scheme::Sok { log_cells, hash } => match (log_cells, hash) {
-                (14, SokHash::Poseidon2) => c"sok-sk 1/32x",
-                (15, SokHash::Poseidon2) => c"sok-sk 1/16x",
-                (16, SokHash::Poseidon2) => c"sok-sk 1/8x",
-                (16, SokHash::Blake3) => c"sok-sk 1/8x blake3",
-                (17, SokHash::Poseidon2) => c"sok-sk 1/4x",
-                (18, SokHash::Poseidon2) => c"sok-sk 1/2x",
-                (19, SokHash::Poseidon2) => c"sok-sk 1x",
+            Scheme::Sok { log_cells, prover } => match (log_cells, prover) {
+                (14, SokProver::Poseidon2) => c"sok-sk 1/32x",
+                (15, SokProver::Poseidon2) => c"sok-sk 1/16x",
+                (16, SokProver::Poseidon2) => c"sok-sk 1/8x",
+                (16, SokProver::Blake3) => c"sok-sk 1/8x blake3",
+                (17, SokProver::Poseidon2) => c"sok-sk 1/4x",
+                (18, SokProver::Poseidon2) => c"sok-sk 1/2x",
+                (19, SokProver::Poseidon2) => c"sok-sk 1x",
+                (18, SokProver::LowMem) => c"sok-sk 1/2x lowmem",
+                (19, SokProver::LowMem) => c"sok-sk 1x lowmem",
                 _ => c"sok-sk (unlisted)",
             },
+            Scheme::SokExpand {
+                prover: SokProver::Poseidon2,
+            } => c"sok-sk prf_expand x3",
+            Scheme::SokExpand {
+                prover: SokProver::Blake3,
+            } => c"sok-sk prf_expand x3 b3",
+            Scheme::SokExpand {
+                prover: SokProver::LowMem,
+            } => c"sok-sk prf x3 lowmem",
         }
     }
 
@@ -171,7 +199,10 @@ impl Scheme {
             Scheme::Sha256 | Scheme::Sha512 => Some(HASH_BLOCKS),
             Scheme::BonsaiF | Scheme::BonsaiT2 | Scheme::BonsaiCore => Some(BONSAI_HASH_CALLS),
             Scheme::BonsaiT53 => Some(BONSAI_T53_CALLS * 9),
-            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } | Scheme::Sok { .. } => None,
+            Scheme::Lean192 { .. }
+            | Scheme::Bonsai { .. }
+            | Scheme::Sok { .. }
+            | Scheme::SokExpand { .. } => None,
         }
     }
 
@@ -180,14 +211,17 @@ impl Scheme {
         match self {
             Scheme::Sha256 | Scheme::BonsaiF => Some(64),
             Scheme::Sha512 | Scheme::BonsaiT2 | Scheme::BonsaiT53 | Scheme::BonsaiCore => Some(128),
-            Scheme::Lean192 { .. } | Scheme::Bonsai { .. } | Scheme::Sok { .. } => None,
+            Scheme::Lean192 { .. }
+            | Scheme::Bonsai { .. }
+            | Scheme::Sok { .. }
+            | Scheme::SokExpand { .. } => None,
         }
     }
 
     /// Whether the row times a proof rather than a signature, so the screen names its steps
     /// witness, prove and verify.
     pub fn is_proof(self) -> bool {
-        matches!(self, Scheme::Sok { .. })
+        matches!(self, Scheme::Sok { .. } | Scheme::SokExpand { .. })
     }
 
     /// Runs `iterations` key generations, signatures and verifications. `progress` is called
@@ -219,7 +253,8 @@ impl Scheme {
             Scheme::BonsaiT53 => run.measure(&BonsaiHash::T { nodes: 53 }),
             Scheme::BonsaiCore => run.measure(&BonsaiHash::Core),
             Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
-            Scheme::Sok { log_cells, hash } => run.measure(&sok::Sok::new(log_cells, hash)),
+            Scheme::Sok { log_cells, prover } => run.measure(&sok::Sok::new(log_cells, prover)),
+            Scheme::SokExpand { prover } => run.measure(&sok::Sok::expand(prover)),
         }
     }
 }

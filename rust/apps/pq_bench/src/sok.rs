@@ -11,7 +11,7 @@
 //!
 //! See `docs/PQ_BENCH.md` for the size estimate behind each row.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use core::cell::Cell;
 
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
@@ -30,9 +30,12 @@ use p3_symmetric::{
 };
 use p3_uni_stark::{prove, verify, Proof, StarkConfig};
 use rand::rngs::StdRng;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 
 use crate::{Bench, Step};
+
+mod blake2b;
+mod lowmem;
 
 /// Most trace columns. Narrow enough that a proof, which opens about 100 rows, stays a few
 /// hundred KB; larger traces grow taller instead.
@@ -48,13 +51,18 @@ const PUBLIC_VALUES: usize = 36;
 /// Random codewords hiding FRI adds; at least the extension degree.
 const RANDOM_CODEWORDS: usize = 4;
 
-/// Which hash the Merkle commitments and Fiat-Shamir use.
+/// Which prover makes the proof, and with which hash for its commitments and Fiat-Shamir.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SokHash {
-    /// Poseidon2 over KoalaBear, which a proof checked inside the Recovery Statement would need.
+pub enum SokProver {
+    /// Plonky3 with Poseidon2 over KoalaBear, which a proof checked inside the Recovery
+    /// Statement would need.
     Poseidon2,
-    /// BLAKE3 over bytes, faster on a microcontroller but costly to verify inside a circuit.
+    /// Plonky3 with BLAKE3 over bytes, faster on a microcontroller but costly to verify inside
+    /// a circuit.
     Blake3,
+    /// The streaming prover in [`lowmem`], with Poseidon2, which needs about two trace-sized
+    /// buffers where Plonky3 holds the whole extended trace.
+    LowMem,
 }
 
 /// Constraints shaped like a hash or limb-arithmetic AIR: mostly booleanity checks, plus a bit
@@ -92,6 +100,52 @@ impl<AB: AirBuilder> Air<AB> for StandInAir {
             builder
                 .when_transition()
                 .assert_eq(next[group * GROUP + 7], sum.into() + w.into());
+        }
+    }
+}
+
+/// The circuits a row can prove.
+enum SokAir {
+    StandIn(StandInAir),
+    /// The three `PRF^expand` hashes `SoK^sk` starts with; see [`blake2b`].
+    Expand(blake2b::ExpandAir),
+}
+
+impl<F: PrimeCharacteristicRing> BaseAir<F> for SokAir {
+    fn width(&self) -> usize {
+        match self {
+            SokAir::StandIn(air) => <StandInAir as BaseAir<F>>::width(air),
+            SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::width(air),
+        }
+    }
+
+    fn num_public_values(&self) -> usize {
+        match self {
+            SokAir::StandIn(air) => <StandInAir as BaseAir<F>>::num_public_values(air),
+            SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::num_public_values(air),
+        }
+    }
+
+    fn num_periodic_columns(&self) -> usize {
+        match self {
+            SokAir::StandIn(_) => 0,
+            SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::num_periodic_columns(air),
+        }
+    }
+
+    fn periodic_columns(&self) -> Cow<'_, [Vec<F>]> {
+        match self {
+            SokAir::StandIn(_) => Cow::Borrowed(&[]),
+            SokAir::Expand(air) => <blake2b::ExpandAir as BaseAir<F>>::periodic_columns(air),
+        }
+    }
+}
+
+impl<AB: AirBuilder> Air<AB> for SokAir {
+    fn eval(&self, builder: &mut AB) {
+        match self {
+            SokAir::StandIn(air) => air.eval(builder),
+            SokAir::Expand(air) => air.eval(builder),
         }
     }
 }
@@ -169,35 +223,51 @@ fn blake3_config() -> B3Config {
     )
 }
 
-/// The witness trace and the public inputs it is proved against.
+/// The witness trace, the public inputs it is proved against and the prover's randomness.
 pub(crate) struct Witness {
     trace: RowMajorMatrix<Val>,
     public: Vec<Val>,
+    seed: [u8; 32],
 }
 
-/// One stand-in proof over a trace of `2^log_cells` cells, at least [`MIN_LOG_ROWS`] rows tall
-/// and at most [`MAX_LOG_COLS`] wide: keygen builds the trace, sign proves and serializes it,
-/// verify deserializes and checks it.
+/// One proof: keygen builds the trace, sign proves and serializes it, verify deserializes and
+/// checks it.
 pub(crate) struct Sok {
     rows: usize,
-    air: StandInAir,
-    hash: SokHash,
+    air: SokAir,
+    prover: SokProver,
     /// Size of the last proof, which is only known once it is made.
     proof_bytes: Cell<usize>,
 }
 
 impl Sok {
-    /// `log_cells` must be at least `MIN_LOG_ROWS + 3`, so each row holds a constraint group.
-    pub(crate) fn new(log_cells: u8, hash: SokHash) -> Self {
+    /// A stand-in over `2^log_cells` cells, at least [`MIN_LOG_ROWS`] rows tall and at most
+    /// [`MAX_LOG_COLS`] wide. `log_cells` must be at least `MIN_LOG_ROWS + 3`, so each row holds
+    /// a constraint group.
+    pub(crate) fn new(log_cells: u8, prover: SokProver) -> Self {
         let log_rows = MIN_LOG_ROWS.max(log_cells - MAX_LOG_COLS);
         Self {
             rows: 1 << log_rows,
-            air: StandInAir {
+            air: SokAir::StandIn(StandInAir {
                 width: 1 << (log_cells - log_rows),
-            },
-            hash,
+            }),
+            prover,
             proof_bytes: Cell::new(0),
         }
+    }
+
+    /// The real `PRF^expand` part of `SoK^sk`: its three BLAKE2b hashes of a random `sk`.
+    pub(crate) fn expand(prover: SokProver) -> Self {
+        Self {
+            rows: blake2b::HEIGHT,
+            air: SokAir::Expand(blake2b::ExpandAir::new()),
+            prover,
+            proof_bytes: Cell::new(0),
+        }
+    }
+
+    fn width(&self) -> usize {
+        <SokAir as BaseAir<Val>>::width(&self.air)
     }
 }
 
@@ -233,37 +303,56 @@ impl Bench for Sok {
     }
 
     fn public_key_bytes(&self) -> usize {
-        PUBLIC_VALUES * 4
+        <SokAir as BaseAir<Val>>::num_public_values(&self.air) * 4
     }
 
     fn keygen(&self, iteration: u32, _now_ns: &mut dyn FnMut() -> u64) -> (Witness, Vec<Val>) {
-        let public: Vec<Val> = (0..PUBLIC_VALUES as u32)
-            .map(|i| Val::from_u32(i.wrapping_mul(0x2545_f491) ^ iteration))
-            .collect();
-        let trace = trace(self.rows, self.air.width, iteration);
+        let (trace, public) = match &self.air {
+            SokAir::StandIn(air) => (
+                trace(self.rows, air.width, iteration),
+                (0..PUBLIC_VALUES as u32)
+                    .map(|i| Val::from_u32(i.wrapping_mul(0x2545_f491) ^ iteration))
+                    .collect(),
+            ),
+            SokAir::Expand(_) => {
+                let mut sk = [0u8; 32];
+                StdRng::seed_from_u64(u64::from(iteration)).fill_bytes(&mut sk);
+                blake2b::trace(&sk)
+            }
+        };
         (
             Witness {
                 trace,
                 public: public.clone(),
+                seed: seed(iteration),
             },
             public,
         )
     }
 
     fn sign(&self, witness: Witness, _now_ns: &mut dyn FnMut() -> u64) -> Vec<u8> {
-        let proof = match self.hash {
-            SokHash::Poseidon2 => serialize(
+        let proof = match self.prover {
+            SokProver::Poseidon2 => serialize(
                 &prove(
                     &poseidon2_config(),
                     &self.air,
                     witness.trace,
                     &witness.public,
                 )
-                .expect("the stand-in trace satisfies its constraints by construction"),
+                .expect("keygen builds traces that satisfy their constraints"),
             ),
-            SokHash::Blake3 => serialize(
+            SokProver::Blake3 => serialize(
                 &prove(&blake3_config(), &self.air, witness.trace, &witness.public)
-                    .expect("the stand-in trace satisfies its constraints by construction"),
+                    .expect("keygen builds traces that satisfy their constraints"),
+            ),
+            SokProver::LowMem => serialize(
+                &lowmem::prove(
+                    &self.air,
+                    witness.trace.values,
+                    &witness.public,
+                    witness.seed,
+                )
+                .expect("keygen builds traces that satisfy their constraints"),
             ),
         };
         self.proof_bytes.set(proof.len());
@@ -271,11 +360,19 @@ impl Bench for Sok {
     }
 
     fn verify(&self, public: &Vec<Val>, proof: &Vec<u8>) -> bool {
-        match self.hash {
-            SokHash::Poseidon2 => postcard::from_bytes::<Proof<P2Config>>(proof)
+        match self.prover {
+            SokProver::Poseidon2 => postcard::from_bytes::<Proof<P2Config>>(proof)
                 .is_ok_and(|proof| verify(&poseidon2_config(), &self.air, &proof, public).is_ok()),
-            SokHash::Blake3 => postcard::from_bytes::<Proof<B3Config>>(proof)
+            SokProver::Blake3 => postcard::from_bytes::<Proof<B3Config>>(proof)
                 .is_ok_and(|proof| verify(&blake3_config(), &self.air, &proof, public).is_ok()),
+            SokProver::LowMem => postcard::from_bytes::<lowmem::Proof>(proof).is_ok_and(|proof| {
+                lowmem::verify(
+                    &self.air,
+                    &proof,
+                    public,
+                    self.rows.trailing_zeros() as usize,
+                )
+            }),
         }
     }
 
@@ -284,12 +381,20 @@ impl Bench for Sok {
             Step::Sign => format!(
                 "rows={} cols={} proof_bytes={}",
                 self.rows,
-                self.air.width,
+                self.width(),
                 self.proof_bytes.get()
             ),
             Step::Keygen | Step::Verify => String::new(),
         }
     }
+}
+
+/// The low-memory prover's randomness for `iteration`. Seeded so runs repeat; a real prover
+/// would draw it from the device's TRNG.
+fn seed(iteration: u32) -> [u8; 32] {
+    let mut seed = [0x5a; 32];
+    seed[..4].copy_from_slice(&iteration.to_le_bytes());
+    seed
 }
 
 /// The proof as the bytes a device would send to the host wallet.
