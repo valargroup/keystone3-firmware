@@ -43,7 +43,7 @@ fn main() {
                 1,
                 &mut || start.elapsed().as_nanos() as u64,
                 &mut |_, _| {},
-                &mut |_| {},
+                &mut |line| println!("  {line}"),
             )
             .unwrap();
         let ms = |stats: app_pq_bench::Stats| stats.median_ns / 1_000_000;

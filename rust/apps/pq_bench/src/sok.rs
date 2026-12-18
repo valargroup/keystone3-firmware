@@ -33,7 +33,7 @@ use p3_uni_stark::{prove, verify, Proof, StarkConfig};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use crate::{Bench, Step};
+use crate::{us, Bench, Step};
 
 mod blake2b;
 mod lowmem;
@@ -250,6 +250,10 @@ pub(crate) struct Sok {
     prover: SokProver,
     /// Size of the last proof, which is only known once it is made.
     proof_bytes: Cell<usize>,
+    /// The last [`lowmem`] proof's time per [`lowmem::Phase`] and its proof-of-work witness.
+    phases: Cell<Option<([u64; 8], u32)>>,
+    /// Time to build the AIR's tables, before the first keygen.
+    tables_ns: u64,
 }
 
 impl Sok {
@@ -265,6 +269,8 @@ impl Sok {
             }),
             prover,
             proof_bytes: Cell::new(0),
+            phases: Cell::new(None),
+            tables_ns: 0,
         }
     }
 
@@ -275,21 +281,47 @@ impl Sok {
             air: SokAir::Expand(blake2b::ExpandAir::new()),
             prover,
             proof_bytes: Cell::new(0),
+            phases: Cell::new(None),
+            tables_ns: 0,
         }
     }
 
-    /// All of `SoK^sk`, for a random `sk` and sighash; see [`statement`].
-    pub(crate) fn full(prover: SokProver) -> Self {
+    /// All of `SoK^sk`, for a random `sk` and sighash; see [`statement`]. Times building the
+    /// AIR's fixed-base tables with `now_ns`.
+    pub(crate) fn full(prover: SokProver, now_ns: &mut dyn FnMut() -> u64) -> Self {
+        let start = now_ns();
+        let air = SokAir::Full(Box::new(statement::SokSkAir::new()));
         Self {
             rows: blake2b::HEIGHT,
-            air: SokAir::Full(Box::new(statement::SokSkAir::new())),
+            air,
             prover,
             proof_bytes: Cell::new(0),
+            phases: Cell::new(None),
+            tables_ns: now_ns() - start,
         }
     }
 
     fn width(&self) -> usize {
         <SokAir as BaseAir<Val>>::width(&self.air)
+    }
+
+    /// Makes a [`lowmem`] proof with hash `H`, keeping its phase times for the trace line.
+    fn prove_lowmem<H: lowmem::Hasher>(
+        &self,
+        witness: Witness,
+        now_ns: &mut dyn FnMut() -> u64,
+    ) -> Vec<u8> {
+        let mut timer = lowmem::Timer::new(now_ns);
+        let proof = lowmem::prove::<H, _>(
+            &self.air,
+            witness.trace.values,
+            &witness.public,
+            witness.seed,
+            &mut timer,
+        )
+        .expect("keygen builds traces that satisfy their constraints");
+        self.phases.set(Some((timer.phases, proof.pow_witness())));
+        serialize(&proof)
     }
 
     /// Checks a [`lowmem`] proof made with hash `H`.
@@ -372,7 +404,7 @@ impl Bench for Sok {
         )
     }
 
-    fn sign(&self, witness: Witness, _now_ns: &mut dyn FnMut() -> u64) -> Vec<u8> {
+    fn sign(&self, witness: Witness, now_ns: &mut dyn FnMut() -> u64) -> Vec<u8> {
         let proof = match self.prover {
             SokProver::Poseidon2 => serialize(
                 &prove(
@@ -387,24 +419,8 @@ impl Bench for Sok {
                 &prove(&blake3_config(), &self.air, witness.trace, &witness.public)
                     .expect("keygen builds traces that satisfy their constraints"),
             ),
-            SokProver::LowMem => serialize(
-                &lowmem::prove::<lowmem::Poseidon2, _>(
-                    &self.air,
-                    witness.trace.values,
-                    &witness.public,
-                    witness.seed,
-                )
-                .expect("keygen builds traces that satisfy their constraints"),
-            ),
-            SokProver::LowMemBlake3 => serialize(
-                &lowmem::prove::<lowmem::Blake3Hash, _>(
-                    &self.air,
-                    witness.trace.values,
-                    &witness.public,
-                    witness.seed,
-                )
-                .expect("keygen builds traces that satisfy their constraints"),
-            ),
+            SokProver::LowMem => self.prove_lowmem::<lowmem::Poseidon2>(witness, now_ns),
+            SokProver::LowMemBlake3 => self.prove_lowmem::<lowmem::Blake3Hash>(witness, now_ns),
         };
         self.proof_bytes.set(proof.len());
         proof
@@ -423,12 +439,26 @@ impl Bench for Sok {
 
     fn trace(&self, step: Step) -> String {
         match step {
-            Step::Sign => format!(
-                "rows={} cols={} proof_bytes={}",
-                self.rows,
-                self.width(),
-                self.proof_bytes.get()
-            ),
+            Step::Keygen if self.tables_ns > 0 => format!("tables_us={}", us(self.tables_ns)),
+            Step::Sign => {
+                let mut line = format!(
+                    "rows={} cols={} proof_bytes={}",
+                    self.rows,
+                    self.width(),
+                    self.proof_bytes.get()
+                );
+                if let Some((phases, pow_witness)) = self.phases.get() {
+                    for (name, ns) in lowmem::PHASE_NAMES.iter().zip(phases) {
+                        line += &format!(" {name}_us={}", us(ns));
+                    }
+                    line += &format!(
+                        " phases_us={} grind_tries={}",
+                        us(phases.iter().sum()),
+                        u64::from(pow_witness) + 1
+                    );
+                }
+                line
+            }
             Step::Keygen | Step::Verify => String::new(),
         }
     }

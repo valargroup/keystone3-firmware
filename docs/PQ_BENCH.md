@@ -217,6 +217,14 @@ message digests (four SHA-512 compressions each, one per randomizer tried). Mult
 counts by the `SHA-256 block` and `bonsai SHA-512 core` rows' times shows how much of a step is
 hashing.
 
+**SoK phase traces.** Each `sok-sk` row logs `PQTRACE ... sign ... rows cols proof_bytes`
+after proving. The low-memory rows add where the proof's time went, in microseconds:
+`setup_us` (column coefficients), `masks_us` (regenerating masks from the seed), `ntt_us`,
+`hash_us` (Merkle leaves, salts and trees), `constraints_us` (the AIR on the extension domain),
+`openings_us` (out-of-domain openings and the FRI input), `fri_us` (folding), `grind_us`, then
+`phases_us` and `grind_tries`. The full-statement rows also log `tables_us` at keygen, the time
+to build the fixed-base tables before the first iteration.
+
 A regular Bonsai run also logs `PQCHECK bonsai-regular it=1 pk=ok sig=ok sig_sha256=...` once.
 It compares the first public key and signature with what Bonsai produced for the same seeds
 before these speedups (commit `d5fe969`), so `MISMATCH` in place of `ok` means the output

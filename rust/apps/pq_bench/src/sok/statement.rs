@@ -633,8 +633,15 @@ mod tests {
         let air = SokSkAir::new();
         let (sk, _) = key(1);
         let (values, mut public) = trace::<Val>(&air, &sk, &[5; 32]);
-        let proof =
-            lowmem::prove::<lowmem::Blake3Hash, _>(&air, values, &public, [9; 32]).expect("valid");
+        let mut clock = || 0;
+        let proof = lowmem::prove::<lowmem::Blake3Hash, _>(
+            &air,
+            values,
+            &public,
+            [9; 32],
+            &mut lowmem::Timer::new(&mut clock),
+        )
+        .expect("valid");
         assert!(lowmem::verify(&air, &proof, &public, 8));
         public[SIGHASH] += Val::ONE;
         assert!(!lowmem::verify(&air, &proof, &public, 8));

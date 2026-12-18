@@ -200,6 +200,14 @@ pub(crate) struct Proof<H: Hasher> {
     queries: Vec<Query<H>>,
 }
 
+impl<H: Hasher> Proof<H> {
+    /// The proof-of-work witness. The search tries candidates `0, 1, 2, ...` in turn when it
+    /// runs on one thread, as on the device, so this plus one counts the tries.
+    pub(crate) fn pow_witness(&self) -> u32 {
+        self.pow_witness.as_canonical_u32()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "")]
 struct Query<H: Hasher> {
@@ -534,6 +542,7 @@ fn coset_columns(
     shift: Val,
     mask: &mut [Val],
     column: &mut [Val],
+    timer: &mut Timer,
     mut emit: impl FnMut(usize, &[Val]),
 ) {
     let n = mask.len();
@@ -541,11 +550,13 @@ fn coset_columns(
     let vanishing = shift.exp_u64(n as u64) - Val::ONE;
     for j in 0..width {
         randomness.trace_mask(j, mask);
+        timer.lap(Phase::Masks);
         for (i, power) in shift.powers().take(n).enumerate() {
             column[i] = (coefficients[i * width + j] + vanishing * mask[i]) * power;
         }
         ntt.dft(column);
         emit(j, column);
+        timer.lap(Phase::Ntt);
     }
 }
 
@@ -560,6 +571,7 @@ fn coset_rows(
     out: &mut [Val],
     mask: &mut [Val],
     column: &mut [Val],
+    timer: &mut Timer,
 ) {
     coset_columns(
         coefficients,
@@ -569,6 +581,7 @@ fn coset_rows(
         shift,
         mask,
         column,
+        timer,
         |j, values| {
             for (i, value) in values.iter().enumerate() {
                 out[i * width + j] = *value;
@@ -751,13 +764,76 @@ fn fold(low: Ext, high: Ext, beta: Ext, x_inverse: Val) -> Ext {
     (low + high) * half + beta * (low - high) * (half * x_inverse)
 }
 
-/// Proves that `trace` satisfies `air` with `public`, the masks drawn from `seed`. Fails if the
-/// constraints do not vanish on the trace, which shows as a quotient of too high a degree.
+/// The parts of [`prove`] a [`Timer`] splits its time into.
+#[derive(Clone, Copy)]
+pub(crate) enum Phase {
+    /// Trace column coefficients, periodic columns and the transcript start.
+    Setup,
+    /// Mask values, regenerated from the seed each time a pass needs them.
+    Masks,
+    /// NTTs, with the coset scaling and copies around them.
+    Ntt,
+    /// Merkle leaves, salts and trees.
+    Hash,
+    /// Evaluating the AIR on the extension domain for the quotient.
+    Constraints,
+    /// The out-of-domain openings and the DEEP combination that feeds FRI.
+    Openings,
+    /// FRI folding, without its Merkle trees.
+    Fri,
+    /// The proof-of-work search.
+    Grind,
+}
+
+/// [`Phase`] names, in order, for trace lines.
+pub(crate) const PHASE_NAMES: [&str; 8] = [
+    "setup",
+    "masks",
+    "ntt",
+    "hash",
+    "constraints",
+    "openings",
+    "fri",
+    "grind",
+];
+
+/// Splits [`prove`]'s time into [`Phase`]s with the caller's clock. Each lap charges the time
+/// since the previous one to a phase, so the phases add up to the whole proof.
+pub(crate) struct Timer<'a> {
+    now_ns: &'a mut dyn FnMut() -> u64,
+    last: u64,
+    /// Nanoseconds per phase, indexed like [`PHASE_NAMES`].
+    pub(crate) phases: [u64; 8],
+}
+
+impl<'a> Timer<'a> {
+    /// A timer that starts counting now.
+    pub(crate) fn new(now_ns: &'a mut dyn FnMut() -> u64) -> Self {
+        let last = now_ns();
+        Self {
+            now_ns,
+            last,
+            phases: [0; 8],
+        }
+    }
+
+    /// Charges the time since the previous lap to `phase`.
+    fn lap(&mut self, phase: Phase) {
+        let now = (self.now_ns)();
+        self.phases[phase as usize] += now - self.last;
+        self.last = now;
+    }
+}
+
+/// Proves that `trace` satisfies `air` with `public`, the masks drawn from `seed`, splitting the
+/// time into phases on `timer`. Fails if the constraints do not vanish on the trace, which shows
+/// as a quotient of too high a degree.
 pub(crate) fn prove<H, A>(
     air: &A,
     trace: Vec<Val>,
     public: &[Val],
     seed: [u8; 32],
+    timer: &mut Timer,
 ) -> Result<Proof<H>, Unsatisfied>
 where
     H: Hasher,
@@ -804,6 +880,8 @@ where
         })
         .collect();
 
+    timer.lap(Phase::Setup);
+
     // Pass 1: commit to the masked trace on L, one coset at a time, keeping only the roots of
     // the leaf blocks.
     let mut rows = vec![Val::ZERO; n * width];
@@ -821,6 +899,7 @@ where
             &mut rows,
             &mut mask,
             &mut column,
+            timer,
         );
         for (i, leaf) in leaves.iter_mut().enumerate() {
             let salt = randomness.salt(&hasher, 0, domain.position(s, i));
@@ -836,10 +915,12 @@ where
             block.extend(members.map(|i| leaves[i]));
             blocks[b] = block_root(&hasher, &block);
         }
+        timer.lap(Phase::Hash);
     }
     let trace_tree = CappedTree::new(&hasher, core::mem::take(&mut blocks), drop);
     H::observe(&mut challenger, &trace_tree.root());
     let alpha: Ext = challenger.sample_algebra_element();
+    timer.lap(Phase::Hash);
 
     // Pass 2: the quotient C / Z_H on L.
     let mut periodic_row = vec![Val::ZERO; periodic.len()];
@@ -858,11 +939,13 @@ where
             &mut rows,
             &mut mask,
             &mut column,
+            timer,
         );
         // Each periodic column turns into its values on this coset, and back after it.
         for values in periodic.iter_mut() {
             ntt.coset_dft(values, shift);
         }
+        timer.lap(Phase::Ntt);
         let vanishing = shift.exp_u64(n as u64) - Val::ONE;
         let vanishing_inverse = vanishing.inverse();
         let points: Vec<Val> = trace_root.shifted_powers(shift).take(n).collect();
@@ -894,9 +977,11 @@ where
             air.eval(&mut folder);
             quotient[s + cosets * i] = folder.accumulator * vanishing_inverse;
         }
+        timer.lap(Phase::Constraints);
         for values in periodic.iter_mut() {
             ntt.coset_idft(values, shift);
         }
+        timer.lap(Phase::Ntt);
     }
     core::mem::drop((periodic, rows));
 
@@ -906,6 +991,7 @@ where
     if quotient[CHUNKS * n..].iter().any(|c| !c.is_zero()) {
         return Err(Unsatisfied);
     }
+    timer.lap(Phase::Ntt);
     let mut rng = randomness.rng(TAG_QUOTIENT_MASK, 0);
     let mut previous_mask = vec![Ext::ZERO; n];
     let mut polynomials: Vec<Vec<Ext>> = Vec::with_capacity(CHUNKS + 1);
@@ -926,6 +1012,7 @@ where
     // The FRI mask, a random polynomial of the FRI degree.
     polynomials.push((0..2 * n).map(|_| rng.random()).collect());
     core::mem::drop((quotient, previous_mask));
+    timer.lap(Phase::Masks);
 
     let mut quotient_coset = vec![Val::ZERO; n * QUOTIENT_WIDTH];
     let mut scratch = vec![Ext::ZERO; n];
@@ -938,6 +1025,7 @@ where
             &mut quotient_coset,
             &mut scratch,
         );
+        timer.lap(Phase::Ntt);
         for (i, leaf) in leaves.iter_mut().enumerate() {
             let salt = randomness.salt(&hasher, 1, domain.position(s, i));
             let row = &quotient_coset[i * QUOTIENT_WIDTH..(i + 1) * QUOTIENT_WIDTH];
@@ -948,21 +1036,25 @@ where
             block.extend(members.map(|i| leaves[i]));
             blocks[b] = block_root(&hasher, &block);
         }
+        timer.lap(Phase::Hash);
     }
     let quotient_tree = CappedTree::new(&hasher, blocks, drop);
     H::observe(&mut challenger, &quotient_tree.root());
     let zeta: Ext = challenger.sample_algebra_element();
     let zeta_next = zeta * trace_root;
+    timer.lap(Phase::Hash);
 
     // Openings at zeta and zeta ω. A column is t(x) = Σ c_i x^i + (x^n - 1) Σ r_i x^i, and
     // (zeta ω)^n = zeta^n, so both points share the vanishing value.
     let zeta_powers: Vec<Ext> = zeta.powers().take(2 * n).collect();
     let zeta_next_powers: Vec<Ext> = zeta_next.powers().take(n).collect();
     let vanishing_at_zeta = zeta_powers[n] - Ext::ONE;
+    timer.lap(Phase::Openings);
     let mut trace_at_zeta = Vec::with_capacity(width);
     let mut trace_at_zeta_next = Vec::with_capacity(width);
     for j in 0..width {
         randomness.trace_mask(j, &mut mask);
+        timer.lap(Phase::Masks);
         let (mut c, mut r, mut c_next, mut r_next) = (Ext::ZERO, Ext::ZERO, Ext::ZERO, Ext::ZERO);
         for i in 0..n {
             let coefficient = coefficients[i * width + j];
@@ -973,6 +1065,7 @@ where
         }
         trace_at_zeta.push(c + vanishing_at_zeta * r);
         trace_at_zeta_next.push(c_next + vanishing_at_zeta * r_next);
+        timer.lap(Phase::Openings);
     }
     let quotient_at_zeta: Vec<Ext> = polynomials
         .iter()
@@ -991,6 +1084,7 @@ where
     challenger.observe_algebra_slice(&trace_at_zeta_next);
     challenger.observe_algebra_slice(&quotient_at_zeta);
     let gamma: Ext = challenger.sample_algebra_element();
+    timer.lap(Phase::Openings);
 
     // The FRI input P(x) = (F1(x) - a) / (x - zeta) + γ^w (F2(x) - b) / (x - zeta ω), where F2 is
     // Σ γ^j t_j and F1 adds γ^{2w} Σ γ^k q_k over the quotient columns. Both are linear in the
@@ -999,11 +1093,13 @@ where
     let mut power = Ext::ONE;
     for j in 0..width {
         randomness.trace_mask(j, &mut mask);
+        timer.lap(Phase::Masks);
         for i in 0..n {
             f2[i] += power * (coefficients[i * width + j] - mask[i]);
             f2[n + i] += power * mask[i];
         }
         power *= gamma;
+        timer.lap(Phase::Openings);
     }
     let gamma_width = power;
     let gamma_twice_width = power * power;
@@ -1040,8 +1136,10 @@ where
                 e1[i] = f1[i] + f1[n + i] * power;
                 e2[i] = f2[i] + f2[n + i] * power;
             }
+            timer.lap(Phase::Openings);
             ntt.coset_dft(&mut e1, shift);
             ntt.coset_dft(&mut e2, shift);
+            timer.lap(Phase::Ntt);
             let points: Vec<Val> = trace_root.shifted_powers(shift).take(n).collect();
             let to_zeta = batch_multiplicative_inverse(
                 &points.iter().map(|&x| -zeta + x).collect::<Vec<_>>(),
@@ -1053,6 +1151,7 @@ where
                 codeword[domain.position(s, i)] =
                     (e1[i] - a) * to_zeta[i] + gamma_width * (e2[i] - b) * to_zeta_next[i];
             }
+            timer.lap(Phase::Openings);
         }
     }
     core::mem::drop((f1, f2));
@@ -1089,6 +1188,7 @@ where
         H::observe(&mut challenger, &tree.root());
         fri_roots.push(tree.root());
         let beta: Ext = challenger.sample_algebra_element();
+        timer.lap(Phase::Hash);
         let stride = 1 << (log_lde - log_size);
         let shift_inverse = shift.inverse();
         let folded: Vec<Ext> = (0..half)
@@ -1101,6 +1201,7 @@ where
         layers.push((core::mem::replace(&mut codeword, folded), tree));
         shift = shift.square();
         log_size -= 1;
+        timer.lap(Phase::Fri);
     }
     // The final codeword, back in natural order, is a polynomial of degree below 2^LOG_FINAL.
     let mut natural: Vec<Ext> = (0..codeword.len())
@@ -1113,7 +1214,9 @@ where
     natural.truncate(1 << LOG_FINAL);
     let final_poly = natural;
     challenger.observe_algebra_slice(&final_poly);
+    timer.lap(Phase::Fri);
     let pow_witness = challenger.grind(POW_BITS);
+    timer.lap(Phase::Grind);
 
     // Pass 3: recompute the opened rows and their leaf blocks, coset by coset, keeping only the
     // rows the queries' leaf blocks hold.
@@ -1144,6 +1247,7 @@ where
             shift,
             &mut mask,
             &mut column,
+            timer,
             |j, values| {
                 for (k, &r) in needed.iter().enumerate() {
                     opened[k * width + j] = values[r];
@@ -1157,6 +1261,7 @@ where
             &opened[k * width..(k + 1) * width]
         };
         quotient_rows(&polynomials, &ntt, shift, &mut quotient_coset, &mut scratch);
+        timer.lap(Phase::Ntt);
         for q in wanted {
             let p = positions[q];
             let i = domain.coset_row(p).1;
@@ -1204,6 +1309,7 @@ where
                 fri,
             });
         }
+        timer.lap(Phase::Hash);
     }
     Ok(Proof {
         trace_root: trace_tree.root(),
@@ -1467,7 +1573,14 @@ mod tests {
     fn expand_proof<H: Hasher>(sk: [u8; 32]) -> (blake2b::ExpandAir, Proof<H>, Vec<Val>) {
         let air = blake2b::ExpandAir::new();
         let (trace, public) = blake2b::trace::<Val>(&sk);
-        let proof = prove(&air, trace.values, &public, [9; 32]).expect("valid trace");
+        let proof = prove(
+            &air,
+            trace.values,
+            &public,
+            [9; 32],
+            &mut Timer::new(&mut || 0),
+        )
+        .expect("valid trace");
         (air, proof, public)
     }
 
@@ -1515,6 +1628,8 @@ mod tests {
         let air = blake2b::ExpandAir::new();
         let (mut trace, public) = blake2b::trace::<Val>(&[3; 32]);
         trace.values[70 * blake2b::WIDTH + 30] += Val::ONE;
-        assert!(prove::<Poseidon2, _>(&air, trace.values, &public, [9; 32]).is_err());
+        let mut clock = || 0;
+        let mut timer = Timer::new(&mut clock);
+        assert!(prove::<Poseidon2, _>(&air, trace.values, &public, [9; 32], &mut timer).is_err());
     }
 }

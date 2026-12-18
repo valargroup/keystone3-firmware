@@ -285,7 +285,10 @@ impl Scheme {
             Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
             Scheme::Sok { log_cells, prover } => run.measure(&sok::Sok::new(log_cells, prover)),
             Scheme::SokExpand { prover } => run.measure(&sok::Sok::expand(prover)),
-            Scheme::SokFull { prover } => run.measure(&sok::Sok::full(prover)),
+            Scheme::SokFull { prover } => {
+                let sok = sok::Sok::full(prover, run.now_ns);
+                run.measure(&sok)
+            }
         }
     }
 }
@@ -895,9 +898,15 @@ mod tests {
                     assert!(checks.is_empty());
                 }
             } else if scheme.is_proof() {
-                // One line for the prove step, with the proof's size.
-                assert_eq!(lines.len(), 1, "{:?}", scheme.name());
-                assert!(lines[0].contains(" sign ") && lines[0].contains("proof_bytes="));
+                // One line for the prove step, with the proof's size and, from the low-memory
+                // prover, its phases. The full statement also logs its table build at keygen.
+                let tables = matches!(scheme, Scheme::SokFull { .. });
+                assert_eq!(lines.len(), 1 + usize::from(tables), "{:?}", scheme.name());
+                let sign = lines.last().expect("the prove step logs a line");
+                assert!(sign.contains(" sign ") && sign.contains("proof_bytes="));
+                let lowmem = scheme.name().to_str().is_ok_and(|n| n.contains("lowmem"));
+                assert_eq!(sign.contains(" phases_us="), lowmem, "{sign}");
+                assert_eq!(lines[0].contains(" tables_us="), tables, "{}", lines[0]);
                 assert!(report.signature_bytes > 0, "{:?}", scheme.name());
             } else {
                 assert!(lines.is_empty(), "{:?}", scheme.name());
