@@ -17,6 +17,7 @@ verification of hash-based signatures on the device:
 | `sok-sk 1/32x`, `1/16x`, `1/8x`, `1/8x blake3` | Not a signature: a stand-in for the zero-knowledge proof ZIP 2005's Recovery Protocol asks of a legacy Ironwood key (`SoK^sk`), at fractions of its estimated size. Keygen builds the witness trace, sign proves and verify checks. See "SoK^sk stand-in" below | Plonky3 0.8 (`p3-uni-stark`, hiding FRI over KoalaBear) |
 | `sok-sk prf x3 lowmem`, `... lowmem b3` | Not a signature: the real hash part of `SoK^sk`, the three BLAKE2b-512 `PRF^expand` calls on a random `sk`, proved with the bench's own low-memory STARK prover, with Poseidon2 or BLAKE3 commitments. See "SoK^sk hashes on a low-memory prover" below | `pq_bench::sok::lowmem` on Plonky3 0.8's field, AIR and challenger crates |
 | `sok-sk full lowmem`, `... lowmem b3` | Not a signature: all of `SoK^sk` for a random `sk` and sighash, the hashes, their reductions and `[ask] G^Orchard`, on the same prover. See "Full SoK^sk" below | `pq_bench::sok::lowmem`, with `pasta_curves` for the witness |
+| `hinoki F128 mul`, `hinoki blake3 1KB` | Not a signature: the two operations behind an estimate of a Hinoki prover on the device, a constant-time multiply in Hinoki's GF(2^128) and BLAKE3. See "Hinoki operations" below | `pq_bench::hinoki`, `blake3` |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
@@ -164,19 +165,44 @@ about 2^254. That is 1,702 columns
 - `nk = H^nk` is missing its argument `(sk)`.
 - The statement names `H^rivk_legacy`, while key derivation calls the same function `H^rivk`.
 
-**Numbers.** On the host (`heap_need -- "sok-sk full"`) and in the simulator, medians of three:
+**Numbers.** On the host (`heap_need -- "sok-sk full"`) and in the simulator, medians of three,
+and one run on a ForgeBox:
 
-| Row | Peak heap | Prove (host) | Prove (simulator) | Verify (simulator) | Proof |
-|---|---:|---:|---:|---:|---:|
-| `sok-sk full lowmem` | 4.4 MB | 507 ms | 518 ms | 22 ms | 984 KB |
-| `sok-sk full lowmem b3` | 4.4 MB | 218 ms | 211 ms | 5 ms | 984 KB |
-| `sok-sk full` (Plonky3, host only) | 29.5 MB | 115 ms | | | 870 KB |
+| Row | Peak heap | Prove (host) | Prove (simulator) | Verify (simulator) | Prove (device) | Verify (device) | Proof |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `sok-sk full lowmem` | 4.4 MB | 507 ms | 518 ms | 22 ms | 229 s | 6.3 s | 984 KB |
+| `sok-sk full lowmem b3` | 4.4 MB | 218 ms | 211 ms | 5 ms | 160 s | 2.1 s | 984 KB |
+| `sok-sk full` (Plonky3, host only) | 29.5 MB | 115 ms | | | | | 870 KB |
+
+On the device, most of the BLAKE3 run is NTTs (100 s) and constraint evaluation (36 s), and
+3.3 MB of PSRAM stayed free.
 
 The peak is the quotient pass: the trace's coefficients and one coset of it (1.7 MB each) plus
 the periodic columns' coefficients (0.8 MB). Plonky3 needs nearly 7 times that. The proof is
 about 10 KB per query, most of it the opened 1,702-column row, so it would take a long animated
 QR to reach the host. Fewer queries with more grinding, or a larger blowup, would shrink it at
 some cost in proving time.
+
+## Hinoki operations
+
+Hinoki is the proof system of the Ironwood JoinSplit. These rows time the two operations that
+would dominate a Hinoki prover on the device, for an estimate of proving a key binding there. On
+a Mac, one such proof does 12.6M products and 10.1M reductions in Hinoki's binary field
+GF(2^128) (mod X^128 + X^7 + X^2 + X + 1), and about 13 MB of BLAKE3 plus about 350k grinding
+tries.
+
+- `hinoki F128 mul` chains 10,000 field multiplies, shown per multiply. The Cortex-M4 has no
+  carry-less multiply instruction, and the witness is secret, so it uses a constant-time one
+  built from integer multiplies (BearSSL's `bmul`). Keygen times the parts and logs them as a
+  `PQTRACE` line: the product alone (Hinoki's dot products reduce once per sum), the reduction
+  alone, one 64-bit carry-less multiply, and Hinoki's own portable 64-bit one.
+- `hinoki blake3 1KB` chains 1,000 hashes of 1 KB, shown per KB. Keygen logs the shapes a Hinoki
+  proof hashes most: a Merkle node, a commitment leaf (a 32-byte salt and a 256-byte row) and a
+  grinding try.
+
+Verify checks the multiply chain against known answers from Hinoki's own `F128` (halo2
+`0534936622`), the multiply against the field's definition, and the BLAKE3 chain against the
+host's.
 
 ## Running it
 

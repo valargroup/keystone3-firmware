@@ -31,6 +31,8 @@ p3-uni-stark = "0.8.0"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
 serde = { version = "1", default-features = false }
+# BLAKE3 as Hinoki uses it, for the Hinoki rows (src/hinoki.rs). Already in the graph through p3-blake3.
+blake3 = { version = "1.8", default-features = false }
 # Pallas arithmetic for the full SoK^sk witness (src/sok/pallas.rs).
 pasta_curves = { version = "0.6", default-features = false, features = ["alloc", "bits"] }
 

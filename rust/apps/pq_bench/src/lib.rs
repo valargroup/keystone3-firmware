@@ -20,6 +20,7 @@ use core::ffi::CStr;
 use sha2::Digest;
 use zpq_sha2_160 as bonsai;
 
+mod hinoki;
 mod sok;
 pub use sok::SokProver;
 
@@ -64,10 +65,17 @@ pub enum Scheme {
     /// All of `SoK^sk`: a zero-knowledge proof of `sk`'s three hashes, the reductions and
     /// `[ask] G`, against public `ak`, `nk`, `rivk_ext` and a sighash.
     SokFull { prover: SokProver },
+    /// Not a signature: [`hinoki::F128_MULS`] multiplies in Hinoki's binary field GF(2^128), in
+    /// constant time, the operation that dominates a Hinoki proof on a chip without a carry-less
+    /// multiply. Its keygen step times the multiply's parts.
+    HinokiF128,
+    /// Not a signature: [`hinoki::BLAKE3_HASHES`] BLAKE3 hashes of 1 KB, Hinoki's hash. Its keygen
+    /// step times the input shapes a Hinoki proof hashes most.
+    HinokiBlake3,
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 19] = [
+    pub const ALL: [Scheme; 21] = [
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
@@ -123,6 +131,9 @@ impl Scheme {
         Scheme::SokFull {
             prover: SokProver::LowMemBlake3,
         },
+        // The operations behind an estimate of a Hinoki prover on the device.
+        Scheme::HinokiF128,
+        Scheme::HinokiBlake3,
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
@@ -214,6 +225,8 @@ impl Scheme {
                 prover: SokProver::LowMemBlake3,
             } => c"sok-sk full lowmem b3",
             Scheme::SokFull { .. } => c"sok-sk full",
+            Scheme::HinokiF128 => c"hinoki F128 mul",
+            Scheme::HinokiBlake3 => c"hinoki blake3 1KB",
         }
     }
 
@@ -224,6 +237,8 @@ impl Scheme {
             Scheme::Sha256 | Scheme::Sha512 => Some(HASH_BLOCKS),
             Scheme::BonsaiF | Scheme::BonsaiT2 | Scheme::BonsaiCore => Some(BONSAI_HASH_CALLS),
             Scheme::BonsaiT53 => Some(BONSAI_T53_CALLS * 9),
+            Scheme::HinokiF128 => Some(hinoki::F128_MULS),
+            Scheme::HinokiBlake3 => Some(hinoki::BLAKE3_HASHES),
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
             | Scheme::Sok { .. }
@@ -237,6 +252,8 @@ impl Scheme {
         match self {
             Scheme::Sha256 | Scheme::BonsaiF => Some(64),
             Scheme::Sha512 | Scheme::BonsaiT2 | Scheme::BonsaiT53 | Scheme::BonsaiCore => Some(128),
+            Scheme::HinokiF128 => Some(16),
+            Scheme::HinokiBlake3 => Some(1024),
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
             | Scheme::Sok { .. }
@@ -289,6 +306,8 @@ impl Scheme {
                 let sok = sok::Sok::full(prover, run.now_ns);
                 run.measure(&sok)
             }
+            Scheme::HinokiF128 => run.measure(&hinoki::F128Mul::new()),
+            Scheme::HinokiBlake3 => run.measure(&hinoki::Blake3Hash::new()),
         }
     }
 }

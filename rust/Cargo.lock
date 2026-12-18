@@ -381,6 +381,7 @@ name = "app_pq_bench"
 version = "0.1.0"
 dependencies = [
  "blake2b_simd",
+ "blake3",
  "orchard",
  "p3-air",
  "p3-blake3",
