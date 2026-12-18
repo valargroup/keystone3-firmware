@@ -19,6 +19,7 @@ verification of hash-based signatures on the device:
 | `sok-sk full lowmem`, `... lowmem b3` | Not a signature: all of `SoK^sk` for a random `sk` and sighash, the hashes, their reductions and `[ask] G^Orchard`, on the same prover. See "Full SoK^sk" below | `pq_bench::sok::lowmem`, with `pasta_curves` for the witness |
 | `hinoki F128 mul`, `hinoki blake3 1KB` | Not a signature: the two operations behind an estimate of a Hinoki prover on the device, a constant-time multiply in Hinoki's GF(2^128) and BLAKE3. See "Hinoki operations" below | `pq_bench::hinoki`, `blake3` |
 | `bonsai blake2 regular`, `ml-dsa-44`, `slh-dsa sha2-128f` | Keys a hardware wallet could sign shielded spends with, if it registers a batch of one-use keys once: Bonsai as Zakura builds it (BLAKE2), ML-DSA-44 and SLH-DSA-SHA2-128f. Keygen is the time per key in a batch, sign the time per spend. See "Spend keys" below | `zpq-blake2-160` 0.4.0, `fips204` 0.4.6, `fips205` 0.4.1 |
+| `hinoki binding lowmem` | Not a signature: the hardware wallet key binding proof itself, proved by a low-memory Hinoki prover. Keygen loads the key, sign proves and verify checks the proof is the host's. See "Hinoki key binding" below | `pq_bench::hinoki_prover`, generated from valargroup/halo2 `adam/hinoki-lowmem` |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
@@ -214,7 +215,26 @@ tables, a dot product takes 7.5 µs per pair and a fold 8.5 µs per output. `pro
 above the full multiply in both runs, so read it as a loop artifact. BLAKE3 takes 99 µs per KB,
 25 µs per Merkle node, 81 µs per leaf and 21 µs per grinding try.
 
-## Spend keys
+## Hinoki key binding
+
+`hinoki binding lowmem` proves the key binding statement of orchard's `circuit::recovery::binding`
+(valargroup/orchard `adam/hw-key-binding`): the device knows `sk` and the `C` it registered. The
+prover is halo2's Hinoki prover in its low-memory form, which keeps the binary circuit's schedule
+as zstd frames and recomputes tables instead of storing them. `tools/port_hinoki.py` copies it from
+valargroup/halo2 `adam/hinoki-lowmem` into `src/hinoki_prover` for this no_std crate, with
+`src/hinoki_shim.rs` standing in for std and rayon. Its GF(2^128) multiply is the constant-time
+one from `hinoki F128 mul`.
+
+The device does not synthesize the circuit. orchard's `hinoki_device_export` example (branch
+`adam/hinoki-lowmem-bench`) writes the key and the advice values the prover reads, in order, to
+`data/`, and the row proves from them, so its time leaves out synthesis (about 2.5 ms on a Mac).
+The example also proves with the stock prover under the same fixed randomness, and verify checks
+the device's proof is that proof byte for byte (59,726 bytes, BLAKE3 `fa751bda...`), which the
+unmodified verifier accepts. Keygen's `PQTRACE` line times unpacking the key, and sign's times
+each prover stage and counts its field products, hashes and grinding tries.
+
+On a Mac the row peaks at 5.7 MB of heap (the compressed key stays in flash) and 43 KB of stack.
+
 
 Rows 22 to 24 time keys for the hardware wallet key binding note's one-use key design. Every spend
 signs with a fresh key, so keygen sets up one key of a batch and sign is the per-spend cost.

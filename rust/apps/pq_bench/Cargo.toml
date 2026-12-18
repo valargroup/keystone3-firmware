@@ -38,11 +38,16 @@ p3-symmetric = "0.8.0"
 p3-uni-stark = "0.8.0"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
-serde = { version = "1", default-features = false }
 # BLAKE3 as Hinoki uses it, for the Hinoki rows (src/hinoki.rs). Already in the graph through p3-blake3.
 blake3 = { version = "1.8", default-features = false }
 # Pallas arithmetic for the full SoK^sk witness (src/sok/pallas.rs).
-pasta_curves = { version = "0.6", default-features = false, features = ["alloc", "bits"] }
+pasta_curves = { version = "0.6", default-features = false, features = ["alloc", "bits", "serde"] }
+# The rest of the low-memory Hinoki prover port (src/hinoki_prover): its key format and the
+# zstd frames its binary circuit schedule is stored in.
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
+ruzstd = { version = "0.8", default-features = false }
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
+serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"] }
 
 [dev-dependencies]
 # The reference PRF^expand the BLAKE2b AIR is tested against.

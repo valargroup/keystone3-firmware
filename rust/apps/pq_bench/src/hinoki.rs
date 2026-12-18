@@ -52,9 +52,10 @@ fn bmul32(x: u32, y: u32) -> u64 {
         | ((mul(x0, y3) ^ mul(x1, y2) ^ mul(x2, y1) ^ mul(x3, y0)) & (LANE << 3))
 }
 
-/// A 64-by-64-bit carry-less multiply from three [`bmul32`] calls (Karatsuba).
+/// A 64-by-64-bit carry-less multiply from three [`bmul32`] calls (Karatsuba). The device
+/// build of the Hinoki prover (`hinoki_prover`) multiplies with it.
 #[inline(always)]
-fn clmul64(a: u64, b: u64) -> u128 {
+pub(crate) fn clmul64(a: u64, b: u64) -> u128 {
     let (a0, a1) = (a as u32, (a >> 32) as u32);
     let (b0, b1) = (b as u32, (b >> 32) as u32);
     let low = bmul32(a0, b0);
