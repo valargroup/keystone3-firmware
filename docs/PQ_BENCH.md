@@ -207,6 +207,10 @@ Verify checks the multiply chain against known answers from Hinoki's own `F128` 
 `0534936622`), the multiply against the field's definition, and the BLAKE3 chain against the
 host's.
 
+On a ForgeBox (one run, default options): 5.8 µs per field multiply, 1.8 µs per 64-bit
+carry-less multiply (3.0 µs with Hinoki's own routine) and 0.23 µs per reduction. BLAKE3 takes
+99 µs per KB, 25 µs per Merkle node, 81 µs per leaf and 21 µs per grinding try.
+
 ## Running it
 
 - **Device screen**: Settings → About → PQ Bench. Each scheme has its own Run button, which runs
