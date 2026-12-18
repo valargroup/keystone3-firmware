@@ -41,6 +41,15 @@ pub extern "C" fn pq_bench_scheme_name(scheme: u32) -> *const c_char {
     }
 }
 
+/// Whether the scheme needs the PSRAM stack because it does not fit the on-chip one; false for an
+/// unknown index.
+#[no_mangle]
+pub extern "C" fn pq_bench_scheme_needs_psram_stack(scheme: u32) -> bool {
+    Scheme::ALL
+        .get(scheme as usize)
+        .is_some_and(|scheme| scheme.needs_psram_stack())
+}
+
 /// For a hashing row, the number of blocks its sign step hashes; 0 for a signature scheme or an
 /// unknown index.
 #[no_mangle]

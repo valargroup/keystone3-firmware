@@ -203,6 +203,11 @@ static void PqBenchRun(void)
     for (uint32_t scheme = first; scheme <= last; scheme++) {
         PqBenchResult_t result = {.scheme = scheme, .options = g_pqBenchOptions};
 
+        if ((g_pqBenchOptions & PQ_BENCH_STACK_ON_CHIP) && pq_bench_scheme_needs_psram_stack(scheme)) {
+            printf("pqbench,skip,%s,needs the PSRAM stack\r\n", pq_bench_scheme_name(scheme));
+            continue;
+        }
+
         g_pqBenchRecord.running = 1;
         g_pqBenchRecord.scheme = scheme;
         g_pqBenchRecord.finished &= ~(1UL << scheme);
@@ -307,6 +312,10 @@ bool PqBenchStart(int32_t scheme, uint32_t iterations, uint32_t options)
         snprintf(g_pqBenchError, sizeof(g_pqBenchError), "The timer is not running, so times would read 0.");
         printf("pqbench,error,%s\r\n", g_pqBenchError);
         return false;
+    }
+    // A scheme deeper than the on-chip stack runs on the PSRAM stack, so a tap cannot overflow it.
+    if (scheme != PQ_BENCH_ALL_SCHEMES && pq_bench_scheme_needs_psram_stack((uint32_t)scheme)) {
+        options &= ~PQ_BENCH_STACK_ON_CHIP;
     }
     g_pqBenchScheme = scheme;
     g_pqBenchIterations = iterations ? iterations : PQ_BENCH_DEFAULT_ITERATIONS;

@@ -18,6 +18,7 @@ verification of hash-based signatures on the device:
 | `sok-sk prf x3 lowmem`, `... lowmem b3` | Not a signature: the real hash part of `SoK^sk`, the three BLAKE2b-512 `PRF^expand` calls on a random `sk`, proved with the bench's own low-memory STARK prover, with Poseidon2 or BLAKE3 commitments. See "SoK^sk hashes on a low-memory prover" below | `pq_bench::sok::lowmem` on Plonky3 0.8's field, AIR and challenger crates |
 | `sok-sk full lowmem`, `... lowmem b3` | Not a signature: all of `SoK^sk` for a random `sk` and sighash, the hashes, their reductions and `[ask] G^Orchard`, on the same prover. See "Full SoK^sk" below | `pq_bench::sok::lowmem`, with `pasta_curves` for the witness |
 | `hinoki F128 mul`, `hinoki blake3 1KB` | Not a signature: the two operations behind an estimate of a Hinoki prover on the device, a constant-time multiply in Hinoki's GF(2^128) and BLAKE3. See "Hinoki operations" below | `pq_bench::hinoki`, `blake3` |
+| `bonsai blake2 regular`, `ml-dsa-44`, `slh-dsa sha2-128f` | Keys a hardware wallet could sign shielded spends with, if it registers a batch of one-use keys once: Bonsai as Zakura builds it (BLAKE2), ML-DSA-44 and SLH-DSA-SHA2-128f. Keygen is the time per key in a batch, sign the time per spend. See "Spend keys" below | `zpq-blake2-160` 0.4.0, `fips204` 0.4.6, `fips205` 0.4.1 |
 
 Every run derives keys from fixed seeds and signs a fixed message, so runs repeat exactly. Each
 signature is verified; a failure is reported as an error, not as a time. Production builds do
@@ -212,6 +213,23 @@ carry-less multiply (3.0 µs with Hinoki's own routine) and 0.24 µs per reducti
 tables, a dot product takes 7.5 µs per pair and a fold 8.5 µs per output. `product_ns` came out
 above the full multiply in both runs, so read it as a loop artifact. BLAKE3 takes 99 µs per KB,
 25 µs per Merkle node, 81 µs per leaf and 21 µs per grinding try.
+
+## Spend keys
+
+Rows 22 to 24 time keys for the hardware wallet key binding note's one-use key design. Every spend
+signs with a fresh key, so keygen sets up one key of a batch and sign is the per-spend cost.
+`bonsai blake2 regular` is the Bonsai build Zakura verifies and the Keystone wallet signs with;
+`bonsai regular` above is the SHA-2 build with Cortex-M4 SHA-512 assembly. ML-DSA-44 and SLH-DSA
+use `fips204` and `fips205`, because RustCrypto's `ml-dsa` and `slh-dsa` need `digest`, `hmac` and
+`signature` releases that conflict with the firmware's pinned pre-releases.
+
+ML-DSA and SLH-DSA keep their working arrays on the stack and need more than the 64 KB on-chip
+stack (about 100 KB and 60 KB more than Bonsai on a Mac), so these two rows always run on the
+PSRAM stack, and a run of all rows on the on-chip stack skips them.
+
+| Row | Keygen (device) | Sign (device) | Verify (device) | Signature |
+|-----|-----------------|---------------|-----------------|-----------|
+| `bonsai regular` (SHA-2) | 3.71 s | 3.92 s | 19 ms | 7,812 B |
 
 ## Running it
 

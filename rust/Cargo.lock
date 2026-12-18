@@ -382,6 +382,8 @@ version = "0.1.0"
 dependencies = [
  "blake2b_simd",
  "blake3",
+ "fips204",
+ "fips205",
  "orchard",
  "p3-air",
  "p3-blake3",
@@ -398,9 +400,11 @@ dependencies = [
  "pasta_curves",
  "postcard",
  "rand 0.10.3",
+ "rand_core 0.6.4",
  "serde",
  "sha2 0.10.9",
  "sphincs",
+ "zpq-blake2-160",
  "zpq-sha2-160",
 ]
 
@@ -2103,6 +2107,30 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fips204"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9fb5a367b9846933e271a3c2a992930743f82ae5e8cb7faa780715a80fa0b15"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "sha3 0.10.8",
+ "zeroize",
+]
+
+[[package]]
+name = "fips205"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f5626bf5534df4ebdbd2536465d7eaa8a9dc2cdeb7e036e0ecf291dcc80ffb6"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "sha3 0.10.8",
+ "zeroize",
+]
 
 [[package]]
 name = "fixed-hash"
@@ -6442,6 +6470,16 @@ dependencies = [
  "memuse",
  "subtle",
  "zcash_spec",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-blake2-160"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07ca987b8fa532bd7443a30e8fd5043617cf4ccbb2111ecf0e9137f13d100308"
+dependencies = [
+ "blake2",
  "zeroize",
 ]
 

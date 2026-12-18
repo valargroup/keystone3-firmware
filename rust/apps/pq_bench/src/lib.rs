@@ -22,6 +22,7 @@ use zpq_sha2_160 as bonsai;
 
 mod hinoki;
 mod sok;
+mod spend_keys;
 pub use sok::SokProver;
 
 /// The schemes in the order the C side lists them.
@@ -72,10 +73,16 @@ pub enum Scheme {
     /// Not a signature: [`hinoki::BLAKE3_HASHES`] BLAKE3 hashes of 1 KB, Hinoki's hash. Its keygen
     /// step times the input shapes a Hinoki proof hashes most.
     HinokiBlake3,
+    /// Bonsai as Zakura builds it (ZPQ-BLAKE2-160), with a regular key.
+    BonsaiBlake2,
+    /// ML-DSA-44 (FIPS 204).
+    MlDsa44,
+    /// SLH-DSA-SHA2-128f (FIPS 205).
+    SlhDsa128f,
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 21] = [
+    pub const ALL: [Scheme; 24] = [
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
@@ -134,6 +141,10 @@ impl Scheme {
         // The operations behind an estimate of a Hinoki prover on the device.
         Scheme::HinokiF128,
         Scheme::HinokiBlake3,
+        // Keys a hardware wallet could sign shielded spends with (see the spend_keys module).
+        Scheme::BonsaiBlake2,
+        Scheme::MlDsa44,
+        Scheme::SlhDsa128f,
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
@@ -227,6 +238,9 @@ impl Scheme {
             Scheme::SokFull { .. } => c"sok-sk full",
             Scheme::HinokiF128 => c"hinoki F128 mul",
             Scheme::HinokiBlake3 => c"hinoki blake3 1KB",
+            Scheme::BonsaiBlake2 => c"bonsai blake2 regular",
+            Scheme::MlDsa44 => c"ml-dsa-44",
+            Scheme::SlhDsa128f => c"slh-dsa sha2-128f",
         }
     }
 
@@ -243,7 +257,10 @@ impl Scheme {
             | Scheme::Bonsai { .. }
             | Scheme::Sok { .. }
             | Scheme::SokExpand { .. }
-            | Scheme::SokFull { .. } => None,
+            | Scheme::SokFull { .. }
+            | Scheme::BonsaiBlake2
+            | Scheme::MlDsa44
+            | Scheme::SlhDsa128f => None,
         }
     }
 
@@ -258,8 +275,17 @@ impl Scheme {
             | Scheme::Bonsai { .. }
             | Scheme::Sok { .. }
             | Scheme::SokExpand { .. }
-            | Scheme::SokFull { .. } => None,
+            | Scheme::SokFull { .. }
+            | Scheme::BonsaiBlake2
+            | Scheme::MlDsa44
+            | Scheme::SlhDsa128f => None,
         }
+    }
+
+    /// Whether the row needs more than the 64 KB on-chip stack. ML-DSA and SLH-DSA keep their
+    /// working arrays on the stack, about 100 KB and 60 KB more than Bonsai on a Mac.
+    pub fn needs_psram_stack(self) -> bool {
+        matches!(self, Scheme::MlDsa44 | Scheme::SlhDsa128f)
     }
 
     /// Whether the row times a proof rather than a signature, so the screen names its steps
@@ -308,6 +334,9 @@ impl Scheme {
             }
             Scheme::HinokiF128 => run.measure(&hinoki::F128Mul::new()),
             Scheme::HinokiBlake3 => run.measure(&hinoki::Blake3Hash::new()),
+            Scheme::BonsaiBlake2 => run.measure(&spend_keys::BonsaiBlake2),
+            Scheme::MlDsa44 => run.measure(&spend_keys::MlDsa44),
+            Scheme::SlhDsa128f => run.measure(&spend_keys::SlhDsa128f),
         }
     }
 }
