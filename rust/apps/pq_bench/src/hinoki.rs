@@ -8,7 +8,7 @@
 //! device prover would need. The witness is secret, so a faster variable-time one is not an
 //! option.
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 use core::cell::RefCell;
 use core::hint::black_box;
 
@@ -18,6 +18,9 @@ use crate::{Bench, Step};
 pub const F128_MULS: u32 = 10_000;
 /// Calls each part the F128 row's keygen step times.
 const PART_CALLS: u32 = 10_000;
+/// Field elements in each heap table the F128 row's keygen step streams: 256 KB, far more than
+/// any cache, as Hinoki's sumcheck and GKR tables are.
+const TABLE_LEN: usize = 16_384;
 /// 1 KB hashes the BLAKE3 row's sign step chains.
 pub const BLAKE3_HASHES: u32 = 1_000;
 /// Calls each hash shape the BLAKE3 row's keygen step times.
@@ -125,7 +128,9 @@ fn mul_reference(mut a: u128, b: u128) -> u128 {
 /// Hinoki's GF(2^128) multiply. The sign step chains [`F128_MULS`] multiplies, so the screen
 /// shows the time of one. The keygen step times the parts and logs them as one `PQTRACE` line,
 /// in nanoseconds per call: the product alone, the reduction alone, one 64-bit carry-less
-/// multiply, and Hinoki's own portable one for comparison.
+/// multiply, and Hinoki's own portable one for comparison. It then streams two heap tables, which
+/// are in PSRAM on the device, the way Hinoki's sumcheck and GKR do: a dot product that sums
+/// products and reduces once (per pair), and a fold that halves a table in place (per output).
 pub(crate) struct F128Mul {
     parts: RefCell<String>,
 }
@@ -168,10 +173,37 @@ impl Bench for F128Mul {
         let reduce_ns = per_call(&mut |x| reduce([x, factor, x ^ STEP]));
         let clmul64_ns = per_call(&mut |x| x ^ clmul64(x as u64, factor as u64));
         let clmul64_hinoki_ns = per_call(&mut |x| x ^ clmul64_hinoki(x as u64, factor as u64));
-        black_box(x);
+
+        let table = |seed: u128| -> Vec<u128> {
+            let mut value = seed;
+            (0..TABLE_LEN)
+                .map(|_| {
+                    value = value.rotate_left(17) ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    value
+                })
+                .collect()
+        };
+        let (mut left, right) = (table(x), table(factor));
+        let start = now_ns();
+        let mut sum = [0u128; 3];
+        for (&a, &b) in left.iter().zip(&right) {
+            for (part, value) in sum.iter_mut().zip(product(a, b)) {
+                *part ^= value;
+            }
+        }
+        x ^= reduce(sum);
+        let dot_psram_ns = (now_ns() - start) / TABLE_LEN as u64;
+        let start = now_ns();
+        for i in 0..TABLE_LEN / 2 {
+            let (even, odd) = (left[2 * i], left[2 * i + 1]);
+            left[i] = even ^ mul(factor, even ^ odd);
+        }
+        let fold_psram_ns = (now_ns() - start) / (TABLE_LEN / 2) as u64;
+        black_box((x, &left));
         *self.parts.borrow_mut() = format!(
             "product_ns={product_ns} reduce_ns={reduce_ns} clmul64_ns={clmul64_ns} \
-             clmul64_hinoki_ns={clmul64_hinoki_ns}"
+             clmul64_hinoki_ns={clmul64_hinoki_ns} dot_psram_ns={dot_psram_ns} \
+             fold_psram_ns={fold_psram_ns}"
         );
         ((), ())
     }

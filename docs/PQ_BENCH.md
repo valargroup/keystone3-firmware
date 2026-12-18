@@ -195,7 +195,10 @@ tries.
   carry-less multiply instruction, and the witness is secret, so it uses a constant-time one
   built from integer multiplies (BearSSL's `bmul`). Keygen times the parts and logs them as a
   `PQTRACE` line: the product alone (Hinoki's dot products reduce once per sum), the reduction
-  alone, one 64-bit carry-less multiply, and Hinoki's own portable 64-bit one.
+  alone, one 64-bit carry-less multiply, and Hinoki's own portable 64-bit one. It then streams
+  two 256 KB tables from the heap, which is PSRAM on the device, as Hinoki's sumcheck and GKR
+  do: a dot product (per pair) and an in-place fold (per output). Against `product_ns` and the
+  multiply, these show what reading tables from PSRAM adds.
 - `hinoki blake3 1KB` chains 1,000 hashes of 1 KB, shown per KB. Keygen logs the shapes a Hinoki
   proof hashes most: a Merkle node, a commitment leaf (a 32-byte salt and a 256-byte row) and a
   grinding try.
