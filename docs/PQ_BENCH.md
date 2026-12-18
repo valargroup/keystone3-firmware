@@ -227,9 +227,19 @@ ML-DSA and SLH-DSA keep their working arrays on the stack and need more than the
 stack (about 100 KB and 60 KB more than Bonsai on a Mac), so these two rows always run on the
 PSRAM stack, and a run of all rows on the on-chip stack skips them.
 
-| Row | Keygen (device) | Sign (device) | Verify (device) | Signature |
-|-----|-----------------|---------------|-----------------|-----------|
-| `bonsai regular` (SHA-2) | 3.71 s | 3.92 s | 19 ms | 7,812 B |
+| Row | Stack | Keygen (device) | Sign (device) | Verify (device) | Signature |
+|-----|-------|-----------------|---------------|-----------------|-----------|
+| `bonsai regular` (SHA-2) | on-chip | 3.71 s | 3.92 s | 19 ms | 7,812 B |
+| `bonsai blake2 regular` | on-chip | 3.75 s | 2.86 s | 10.9 ms | 7,812 B |
+| `bonsai blake2 regular` | PSRAM | 55.5 s | 43.8 s | 213 ms | 7,812 B |
+| `ml-dsa-44` | PSRAM | 0.32–0.35 s | 1.26–1.27 s | 287 ms | 2,420 B + 1,312 B key |
+| `slh-dsa sha2-128f` | PSRAM | 1.69 s | 39.1 s | 2.39 s | 17,088 B |
+
+Moving the stack to PSRAM made `bonsai blake2 regular` about 15 times slower to generate and
+sign and 20 times slower to verify, so the ML-DSA and SLH-DSA rows are upper bounds for code
+that keeps its working arrays in on-chip RAM. On the on-chip stack, `bonsai blake2 regular`
+left 13,544 of 65,536 bytes unused. The ML-DSA row is three runs of the same seed, so it
+doesn't show how signing time varies with the number of rejection-sampling retries.
 
 ## Running it
 
