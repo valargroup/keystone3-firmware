@@ -150,15 +150,17 @@ trits (degree 3, no lookups). Every reduction and every step of a point addition
 position's sum stays below KoalaBear's modulus and the identity holds over the integers.
 `[ask] G` splits `ask` into 64 four-bit windows and adds one point per window from fixed tables,
 three rows per incomplete affine addition. The tables are offset so no addition but the last can
-hit the incomplete formula's exceptional case, and the last only for at most 16 values of `ask`
-out of about 2^254. That is 1,702 columns
+hit the incomplete formula's exceptional case, and the last only for 4 values of `ask` out of
+about 2^254. That is 1,702 columns
 (435,712 cells) with 738 periodic columns, 704 of them the window tables.
 
-**ZIP 2005.** Three things in the statement need fixing in the ZIP text:
+**ZIP 2005.** Three things in the statement need attention in the ZIP text:
 
 - It asks for `ak^P = [H^ask(sk)] G^Orchard`, but Orchard key generation negates `ask` when that
-  point's y-coordinate is odd, so the equation fails for about half of all keys. The circuit
-  compares x-coordinates (`Extract_P`), which holds either way and is what `ak` encodes.
+  point's y-coordinate is odd. `ak^P` is a private witness and only `Extract_P(ak^P) = ak` is
+  checked, so the statement holds for every key, but a prover that passes the wallet's stored
+  `ak^P` fails for about half of them. A note in the ZIP would prevent that. The circuit compares
+  x-coordinates only.
 - `nk = H^nk` is missing its argument `(sk)`.
 - The statement names `H^rivk_legacy`, while key derivation calls the same function `H^rivk`.
 
