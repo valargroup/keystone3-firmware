@@ -5,6 +5,9 @@
 
 use app_pq_bench::Scheme;
 
+#[path = "common/data_files.rs"]
+mod data_files;
+
 const PAINTED: usize = 900 * 1024;
 const PATTERN: u8 = 0xa5;
 
@@ -37,7 +40,8 @@ fn measure(scheme: Scheme) -> usize {
 
 fn main() {
     let only = std::env::args().nth(1).unwrap_or_default();
-    for scheme in Scheme::ALL {
+    app_pq_bench::set_file_reader(data_files::read);
+    for &scheme in Scheme::ALL {
         if !scheme.name().to_str().unwrap().starts_with(only.as_str()) {
             continue;
         }

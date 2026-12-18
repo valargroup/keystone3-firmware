@@ -17,6 +17,7 @@
 #include "screen_manager.h"
 #include "flash_address.h"
 #include "log.h"
+#include "ff.h"
 #endif
 
 // Signatures are signed into heap memory, so the deepest scheme uses about 31 KB of stack on
@@ -29,7 +30,7 @@
 #define PQ_BENCH_HIGH_PRIORITY_LEVEL    osPriorityRealtime
 // Bumped whenever the scheme list changes, so results kept by an older build are not shown
 // against the wrong scheme.
-#define PQ_BENCH_RECORD_MAGIC           0x50514238  // "PQB8"
+#define PQ_BENCH_RECORD_MAGIC           0x50514239  // "PQB9"
 
 static volatile PqBenchState_t g_pqBenchState = PQ_BENCH_IDLE;
 static int32_t g_pqBenchScheme;
@@ -50,6 +51,15 @@ static uint64_t PqBenchNowNs(void)
 
 static void LoadRecord(void)
 {
+}
+
+// The simulator has no SD card, so a row that reads a data file fails verification there.
+int32_t pq_bench_read_file(const char *path, uint8_t *buf, uint32_t len)
+{
+    (void)path;
+    (void)buf;
+    (void)len;
+    return -1;
 }
 
 static void SaveRecord(void)
@@ -81,6 +91,25 @@ static uint64_t PqBenchNowNs(void)
     }
     last = now;
     return now;
+}
+
+int32_t pq_bench_read_file(const char *path, uint8_t *buf, uint32_t len)
+{
+    FIL fp;
+    UINT got = 0;
+    if (f_open(&fp, path, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
+        return -1;
+    }
+    FSIZE_t size = f_size(&fp);
+    FRESULT res = FR_OK;
+    if (buf != NULL) {
+        res = len == size ? f_read(&fp, buf, len, &got) : FR_INVALID_PARAMETER;
+    }
+    f_close(&fp);
+    if (res != FR_OK || (buf != NULL && got != len) || size > INT32_MAX) {
+        return -1;
+    }
+    return (int32_t)size;
 }
 
 static void LoadRecord(void)

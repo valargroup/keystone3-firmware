@@ -98,6 +98,8 @@ iota = ["dep:app_iota", "dep:bcs"]
 test_cmd = []
 # Hash-based signature benchmark (UART command and About screen); debug and simulator builds only.
 pq-bench = ["dep:app_pq_bench"]
+# The bench rows the device build leaves out to keep its image small enough to flash.
+pq-bench-extra-rows = ["pq-bench", "app_pq_bench/extra-rows"]
 
 debug-memory = ["multi-coins"]
 
@@ -140,7 +142,7 @@ debug-multi-coins = ["test_cmd", "use-allocator", "multi-coins", "pq-bench"]
 debug-btc-only = ["test_cmd", "use-allocator", "btc-only"]
 debug-cypherpunk = ["test_cmd", "use-allocator", "cypherpunk"]
 # simulator
-simulator-multi-coins = ["simulator", "multi-coins", "pq-bench"]
+simulator-multi-coins = ["simulator", "multi-coins", "pq-bench-extra-rows"]
 simulator-btc-only = ["simulator", "btc-only"]
 simulator-cypherpunk = ["simulator", "cypherpunk"]
 # make IDE happy

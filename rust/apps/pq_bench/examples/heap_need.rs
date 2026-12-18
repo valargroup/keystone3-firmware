@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app_pq_bench::Scheme;
 
+#[path = "common/data_files.rs"]
+mod data_files;
+
 struct Counting;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -30,7 +33,8 @@ static ALLOCATOR: Counting = Counting;
 
 fn main() {
     let only = std::env::args().nth(1).unwrap_or_default();
-    for scheme in Scheme::ALL.into_iter().chain(Scheme::HOST_ONLY) {
+    app_pq_bench::set_file_reader(data_files::read);
+    for &scheme in Scheme::ALL.iter().chain(Scheme::HOST_ONLY) {
         let name = scheme.name().to_str().unwrap();
         if !name.starts_with(only.as_str()) {
             continue;

@@ -82,10 +82,12 @@ else()
     )
 endif()
 
-if(BUILD_ENVIRONMENT STREQUAL "PRODUCTION")
-    set(CARGO_ENV ${CMAKE_COMMAND} -E env RUSTFLAGS=-Zlocation-detail=none)
-else()
+# Device builds leave out panic locations. The debug build with the PQ bench needs the room to
+# stay under the image size a ForgeBox update accepts.
+if(BUILD_ENVIRONMENT STREQUAL "SIMULATOR")
     set(CARGO_ENV ${CMAKE_COMMAND} -E env)
+else()
+    set(CARGO_ENV ${CMAKE_COMMAND} -E env RUSTFLAGS=-Zlocation-detail=none)
 endif()
 
 message(STATUS "cargo build command: " ${CARGO_ENV} " " ${CARGO_FLAG})

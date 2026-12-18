@@ -76,6 +76,11 @@ const char *PqBenchOptionsText(uint32_t options);
 // "keygen", "sign" or "verify".
 const char *PqBenchStepName(uint32_t step);
 
+// Reads a row's data file (for the Rust side) at `path` into `buf`, which holds `len` bytes, or
+// with `buf` NULL only finds its size. Returns the file's size, or -1 if it cannot be read whole.
+// The device reads the SD card ("0:/..."); the simulator has none and always returns -1.
+int32_t pq_bench_read_file(const char *path, uint8_t *buf, uint32_t len);
+
 #endif
 
 #endif

@@ -230,10 +230,17 @@ The device does not synthesize the circuit. orchard's `hinoki_device_export` exa
 `data/`, and the row proves from them, so its time leaves out synthesis (about 2.5 ms on a Mac).
 The example also proves with the stock prover under the same fixed randomness, and verify checks
 the device's proof is that proof byte for byte (59,726 bytes, BLAKE3 `fa751bda...`), which the
-unmodified verifier accepts. Keygen's `PQTRACE` line times unpacking the key, and sign's times
-each prover stage and counts its field products, hashes and grinding tries.
+unmodified verifier accepts. Keygen's `PQTRACE` line times reading the key (`read_us`, with its
+SHA-256 check), unzstd and decoding, and sign's times each prover stage and counts its field
+products, hashes and grinding tries.
 
-On a Mac the row peaks at 5.7 MB of heap (the compressed key stays in flash) and 43 KB of stack.
+The key is 1 MB of incompressible data, which would push the signed image past the size a ForgeBox
+update accepts, so the device reads it from the SD card: copy `data/hinoki_binding_key.zst` to the
+card's root and leave the card in. Without it, keygen logs `key_file=missing` and the row fails
+verification. On a Mac the row peaks at 5.7 MB of heap and 43 KB of stack.
+
+The device build leaves out the `sok-sk` rows and the ML-DSA-44 and SLH-DSA rows, whose results are
+below, to make room; the simulator builds them, and the host examples take `--features extra-rows`.
 
 
 Rows 22 to 24 time keys for the hardware wallet key binding note's one-use key design. Every spend

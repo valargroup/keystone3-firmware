@@ -3,8 +3,11 @@
 //! builds it (ZPQ-BLAKE2-160), ML-DSA-44 and SLH-DSA-SHA2-128f. Keygen is the time per key in a
 //! batch, sign the time per spend.
 
+#[cfg(feature = "extra-rows")]
 use fips204::ml_dsa_44;
+#[cfg(feature = "extra-rows")]
 use fips205::slh_dsa_sha2_128f as slh;
+#[cfg(feature = "extra-rows")]
 use rand_core::{CryptoRng, RngCore};
 
 use super::{seed, Bench, MESSAGE};
@@ -58,9 +61,11 @@ impl Bench for BonsaiBlake2 {
     }
 }
 
+#[cfg(feature = "extra-rows")]
 /// ML-DSA-44 (FIPS 204) from a 32-byte seed, signing deterministically.
 pub(crate) struct MlDsa44;
 
+#[cfg(feature = "extra-rows")]
 impl Bench for MlDsa44 {
     type SigningKey = ml_dsa_44::PrivateKey;
     type VerifyingKey = ml_dsa_44::PublicKey;
@@ -97,9 +102,11 @@ impl Bench for MlDsa44 {
     }
 }
 
+#[cfg(feature = "extra-rows")]
 /// SLH-DSA-SHA2-128f (FIPS 205) from fixed seeds, signing deterministically.
 pub(crate) struct SlhDsa128f;
 
+#[cfg(feature = "extra-rows")]
 impl Bench for SlhDsa128f {
     type SigningKey = slh::PrivateKey;
     type VerifyingKey = slh::PublicKey;
@@ -141,9 +148,11 @@ impl Bench for SlhDsa128f {
     }
 }
 
+#[cfg(feature = "extra-rows")]
 /// A generator for SLH-DSA's unhedged signing, which never draws from it.
 struct Unused;
 
+#[cfg(feature = "extra-rows")]
 impl RngCore for Unused {
     fn next_u32(&mut self) -> u32 {
         unreachable!("unhedged SLH-DSA signing draws no randomness")
@@ -162,4 +171,5 @@ impl RngCore for Unused {
     }
 }
 
+#[cfg(feature = "extra-rows")]
 impl CryptoRng for Unused {}

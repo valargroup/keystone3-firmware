@@ -17,30 +17,30 @@ zpq-sha2-160 = { git = "https://github.com/valargroup/bonsai", rev = "db950b5293
 zpq-blake2-160 = { version = "=0.4.0", default-features = false, features = ["sign"] }
 # ML-DSA-44 (FIPS 204) and SLH-DSA-SHA2-128f (FIPS 205), for one-use keys a hardware wallet
 # could sign spends with.
-fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-44"] }
-fips205 = { version = "0.4", default-features = false, features = ["slh_dsa_sha2_128f"] }
+fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-44"], optional = true }
+fips205 = { version = "0.4", default-features = false, features = ["slh_dsa_sha2_128f"], optional = true }
 # The generator trait fips205 signs through.
-rand_core = { version = "0.6", default-features = false }
+rand_core = { version = "0.6", default-features = false, optional = true }
 # The SHA-256 and SHA-512 that 192-bit leanSphincs uses, for the hashing rows.
 sha2 = { workspace = true, features = ["compress"] }
 # Plonky3, for the stand-in SoK^sk proofs (see src/sok.rs).
-p3-air = "0.8.0"
-p3-blake3 = "0.8.0"
-p3-challenger = "0.8.0"
-p3-commit = "0.8.0"
-p3-dft = "0.8.0"
-p3-field = "0.8.0"
-p3-fri = "0.8.0"
-p3-koala-bear = "0.8.0"
-p3-matrix = "0.8.0"
-p3-merkle-tree = "0.8.0"
-p3-symmetric = "0.8.0"
-p3-uni-stark = "0.8.0"
+p3-air = { version = "0.8.0", optional = true }
+p3-blake3 = { version = "0.8.0", optional = true }
+p3-challenger = { version = "0.8.0", optional = true }
+p3-commit = { version = "0.8.0", optional = true }
+p3-dft = { version = "0.8.0", optional = true }
+p3-field = { version = "0.8.0", optional = true }
+p3-fri = { version = "0.8.0", optional = true }
+p3-koala-bear = { version = "0.8.0", optional = true }
+p3-matrix = { version = "0.8.0", optional = true }
+p3-merkle-tree = { version = "0.8.0", optional = true }
+p3-symmetric = { version = "0.8.0", optional = true }
+p3-uni-stark = { version = "0.8.0", optional = true }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
-rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
-# BLAKE3 as Hinoki uses it, for the Hinoki rows (src/hinoki.rs). Already in the graph through p3-blake3.
+rand = { version = "0.10.1", default-features = false, features = ["std_rng"], optional = true }
+# BLAKE3 as Hinoki uses it, for the Hinoki rows (src/hinoki.rs).
 blake3 = { version = "1.8", default-features = false }
-# Pallas arithmetic for the full SoK^sk witness (src/sok/pallas.rs).
+# Pallas arithmetic for the Hinoki binding row and the full SoK^sk witness (src/sok/pallas.rs).
 pasta_curves = { version = "0.6", default-features = false, features = ["alloc", "bits", "serde"] }
 # The rest of the low-memory Hinoki prover port (src/hinoki_prover): its key format and the
 # zstd frames its binary circuit schedule is stored in.
@@ -48,6 +48,12 @@ ff = { version = "0.14", default-features = false, features = ["alloc"] }
 ruzstd = { version = "0.8", default-features = false }
 hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
 serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"] }
+
+[features]
+# The SoK^sk stand-in proofs and the ML-DSA-44 and SLH-DSA rows, already measured on the device.
+# The device build leaves them out to stay under the image size a ForgeBox update accepts; the
+# simulator builds them.
+extra-rows = ["dep:fips204", "dep:fips205", "dep:rand_core", "dep:rand", "dep:p3-air", "dep:p3-blake3", "dep:p3-challenger", "dep:p3-commit", "dep:p3-dft", "dep:p3-field", "dep:p3-fri", "dep:p3-koala-bear", "dep:p3-matrix", "dep:p3-merkle-tree", "dep:p3-symmetric", "dep:p3-uni-stark"]
 
 [dev-dependencies]
 # The reference PRF^expand the BLAKE2b AIR is tested against.

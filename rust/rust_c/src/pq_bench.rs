@@ -1,8 +1,27 @@
 //! C entry points for the hash-based signature benchmark (`app_pq_bench`).
 
-use alloc::ffi::CString;
+use alloc::{ffi::CString, vec, vec::Vec};
 use app_pq_bench::{Error, Report, Scheme, Stats, Step};
+use core::ffi::CStr;
 use cty::c_char;
+
+extern "C" {
+    /// Defined in `pq_bench.c`. Reads the file at `path` into `buf`, which holds `len` bytes, or
+    /// with `buf` NULL only finds its size. Returns the file's size, or -1 if it cannot be read
+    /// whole.
+    fn pq_bench_read_file(path: *const c_char, buf: *mut u8, len: u32) -> i32;
+}
+
+/// Reads a row's data file from the SD card, if it holds at most `max_len` bytes.
+fn read_sd_file(path: &CStr, max_len: usize) -> Option<Vec<u8>> {
+    // SAFETY: `path` is NUL-terminated, and a NULL buffer only sizes the file.
+    let size = unsafe { pq_bench_read_file(path.as_ptr(), core::ptr::null_mut(), 0) };
+    let size = usize::try_from(size).ok().filter(|&size| size <= max_len)?;
+    let mut buf = vec![0; size];
+    // SAFETY: `buf` holds `size` bytes, and `size` fits a u32 because it came from an i32.
+    let read = unsafe { pq_bench_read_file(path.as_ptr(), buf.as_mut_ptr(), size as u32) };
+    (usize::try_from(read) == Ok(size)).then_some(buf)
+}
 
 #[repr(C)]
 pub struct PqBenchStats {
@@ -101,6 +120,7 @@ pub unsafe extern "C" fn pq_bench_run(
     let Some(&scheme) = Scheme::ALL.get(scheme as usize) else {
         return PQ_BENCH_UNKNOWN_SCHEME;
     };
+    app_pq_bench::set_file_reader(read_sd_file);
     match scheme.run(
         iterations,
         &mut || now_ns(),

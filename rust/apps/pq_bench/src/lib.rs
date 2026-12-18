@@ -17,6 +17,7 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::cell::RefCell;
 use core::ffi::CStr;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use sha2::Digest;
 use zpq_sha2_160 as bonsai;
 
@@ -28,8 +29,10 @@ mod hinoki_shim;
 #[allow(dead_code, unused_imports, unused_variables, unused_mut, clippy::all)]
 #[rustfmt::skip]
 mod hinoki_prover;
+#[cfg(feature = "extra-rows")]
 mod sok;
 mod spend_keys;
+#[cfg(feature = "extra-rows")]
 pub use sok::SokProver;
 
 /// The schemes in the order the C side lists them.
@@ -66,12 +69,15 @@ pub enum Scheme {
     /// A stand-in for proving ZIP 2005's `SoK^sk` (see the `sok` module): a zero-knowledge
     /// Plonky3 proof over a trace of `2^log_cells` cells, with `hash` for its commitments. Its
     /// keygen builds the witness, sign proves and verify checks the proof.
+    #[cfg(feature = "extra-rows")]
     Sok { log_cells: u8, prover: SokProver },
     /// The real first part of `SoK^sk`: a zero-knowledge Plonky3 proof of the three BLAKE2b
     /// `PRF^expand` hashes of `sk`, with `hash` for its commitments.
+    #[cfg(feature = "extra-rows")]
     SokExpand { prover: SokProver },
     /// All of `SoK^sk`: a zero-knowledge proof of `sk`'s three hashes, the reductions and
     /// `[ask] G`, against public `ak`, `nk`, `rivk_ext` and a sighash.
+    #[cfg(feature = "extra-rows")]
     SokFull { prover: SokProver },
     /// Not a signature: [`hinoki::F128_MULS`] multiplies in Hinoki's binary field GF(2^128), in
     /// constant time, the operation that dominates a Hinoki proof on a chip without a carry-less
@@ -83,8 +89,10 @@ pub enum Scheme {
     /// Bonsai as Zakura builds it (ZPQ-BLAKE2-160), with a regular key.
     BonsaiBlake2,
     /// ML-DSA-44 (FIPS 204).
+    #[cfg(feature = "extra-rows")]
     MlDsa44,
     /// SLH-DSA-SHA2-128f (FIPS 205).
+    #[cfg(feature = "extra-rows")]
     SlhDsa128f,
     /// The hardware-wallet key binding statement, proved with the low-memory Hinoki prover
     /// (see the `hinoki_binding` module). Its keygen loads the key, sign proves and verify
@@ -93,7 +101,7 @@ pub enum Scheme {
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 25] = [
+    pub const ALL: &[Scheme] = &[
         Scheme::Sha256,
         Scheme::Sha512,
         Scheme::BonsaiF,
@@ -121,31 +129,39 @@ impl Scheme {
         // After the signatures, so earlier rows keep their indexes in the saved results.
         // Fractions of our SoK^sk size estimate (2^19 cells) that fit in the device's PSRAM, so
         // the times show how proving scales; see HOST_ONLY for the rest.
+        #[cfg(feature = "extra-rows")]
         Scheme::Sok {
             log_cells: 14,
             prover: SokProver::Poseidon2,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::Sok {
             log_cells: 15,
             prover: SokProver::Poseidon2,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::Sok {
             log_cells: 16,
             prover: SokProver::Poseidon2,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::Sok {
             log_cells: 16,
             prover: SokProver::Blake3,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::SokExpand {
             prover: SokProver::LowMem,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::SokExpand {
             prover: SokProver::LowMemBlake3,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::SokFull {
             prover: SokProver::LowMem,
         },
+        #[cfg(feature = "extra-rows")]
         Scheme::SokFull {
             prover: SokProver::LowMemBlake3,
         },
@@ -154,14 +170,17 @@ impl Scheme {
         Scheme::HinokiBlake3,
         // Keys a hardware wallet could sign shielded spends with (see the spend_keys module).
         Scheme::BonsaiBlake2,
+        #[cfg(feature = "extra-rows")]
         Scheme::MlDsa44,
+        #[cfg(feature = "extra-rows")]
         Scheme::SlhDsa128f,
         Scheme::HinokiBinding,
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
     /// for measuring on the host with the `heap_need` example.
-    pub const HOST_ONLY: [Scheme; 7] = [
+    #[cfg(feature = "extra-rows")]
+    pub const HOST_ONLY: &[Scheme] = &[
         Scheme::Sok {
             log_cells: 17,
             prover: SokProver::Poseidon2,
@@ -189,6 +208,9 @@ impl Scheme {
             prover: SokProver::Poseidon2,
         },
     ];
+    /// Empty without the SoK^sk rows.
+    #[cfg(not(feature = "extra-rows"))]
+    pub const HOST_ONLY: &[Scheme] = &[];
 
     /// A short name that fits a table row on the device screen, NUL-terminated for C.
     pub fn name(self) -> &'static CStr {
@@ -217,6 +239,7 @@ impl Scheme {
             Scheme::BonsaiCore => c"bonsai SHA-512 core",
             Scheme::Bonsai { custody: false } => c"bonsai regular",
             Scheme::Bonsai { custody: true } => c"bonsai custody",
+            #[cfg(feature = "extra-rows")]
             Scheme::Sok { log_cells, prover } => match (log_cells, prover) {
                 (14, SokProver::Poseidon2) => c"sok-sk 1/32x",
                 (15, SokProver::Poseidon2) => c"sok-sk 1/16x",
@@ -229,29 +252,38 @@ impl Scheme {
                 (19, SokProver::LowMem) => c"sok-sk 1x lowmem",
                 _ => c"sok-sk (unlisted)",
             },
+            #[cfg(feature = "extra-rows")]
             Scheme::SokExpand {
                 prover: SokProver::Poseidon2,
             } => c"sok-sk prf_expand x3",
+            #[cfg(feature = "extra-rows")]
             Scheme::SokExpand {
                 prover: SokProver::Blake3,
             } => c"sok-sk prf_expand x3 b3",
+            #[cfg(feature = "extra-rows")]
             Scheme::SokExpand {
                 prover: SokProver::LowMem,
             } => c"sok-sk prf x3 lowmem",
+            #[cfg(feature = "extra-rows")]
             Scheme::SokExpand {
                 prover: SokProver::LowMemBlake3,
             } => c"sok-sk prf x3 lowmem b3",
+            #[cfg(feature = "extra-rows")]
             Scheme::SokFull {
                 prover: SokProver::LowMem,
             } => c"sok-sk full lowmem",
+            #[cfg(feature = "extra-rows")]
             Scheme::SokFull {
                 prover: SokProver::LowMemBlake3,
             } => c"sok-sk full lowmem b3",
+            #[cfg(feature = "extra-rows")]
             Scheme::SokFull { .. } => c"sok-sk full",
             Scheme::HinokiF128 => c"hinoki F128 mul",
             Scheme::HinokiBlake3 => c"hinoki blake3 1KB",
             Scheme::BonsaiBlake2 => c"bonsai blake2 regular",
+            #[cfg(feature = "extra-rows")]
             Scheme::MlDsa44 => c"ml-dsa-44",
+            #[cfg(feature = "extra-rows")]
             Scheme::SlhDsa128f => c"slh-dsa sha2-128f",
             Scheme::HinokiBinding => c"hinoki binding lowmem",
         }
@@ -268,13 +300,14 @@ impl Scheme {
             Scheme::HinokiBlake3 => Some(hinoki::BLAKE3_HASHES),
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
-            | Scheme::Sok { .. }
+            | Scheme::BonsaiBlake2
+            | Scheme::HinokiBinding => None,
+            #[cfg(feature = "extra-rows")]
+            Scheme::Sok { .. }
             | Scheme::SokExpand { .. }
             | Scheme::SokFull { .. }
-            | Scheme::BonsaiBlake2
             | Scheme::MlDsa44
-            | Scheme::SlhDsa128f
-            | Scheme::HinokiBinding => None,
+            | Scheme::SlhDsa128f => None,
         }
     }
 
@@ -287,32 +320,36 @@ impl Scheme {
             Scheme::HinokiBlake3 => Some(1024),
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
-            | Scheme::Sok { .. }
+            | Scheme::BonsaiBlake2
+            | Scheme::HinokiBinding => None,
+            #[cfg(feature = "extra-rows")]
+            Scheme::Sok { .. }
             | Scheme::SokExpand { .. }
             | Scheme::SokFull { .. }
-            | Scheme::BonsaiBlake2
             | Scheme::MlDsa44
-            | Scheme::SlhDsa128f
-            | Scheme::HinokiBinding => None,
+            | Scheme::SlhDsa128f => None,
         }
     }
 
     /// Whether the row needs more than the 64 KB on-chip stack. ML-DSA and SLH-DSA keep their
     /// working arrays on the stack, about 100 KB and 60 KB more than Bonsai on a Mac.
     pub fn needs_psram_stack(self) -> bool {
-        matches!(self, Scheme::MlDsa44 | Scheme::SlhDsa128f)
+        match self {
+            #[cfg(feature = "extra-rows")]
+            Scheme::MlDsa44 | Scheme::SlhDsa128f => true,
+            _ => false,
+        }
     }
 
     /// Whether the row times a proof rather than a signature, so the screen names its steps
     /// witness, prove and verify.
     pub fn is_proof(self) -> bool {
-        matches!(
-            self,
-            Scheme::Sok { .. }
-                | Scheme::SokExpand { .. }
-                | Scheme::SokFull { .. }
-                | Scheme::HinokiBinding
-        )
+        match self {
+            Scheme::HinokiBinding => true,
+            #[cfg(feature = "extra-rows")]
+            Scheme::Sok { .. } | Scheme::SokExpand { .. } | Scheme::SokFull { .. } => true,
+            _ => false,
+        }
     }
 
     /// Runs `iterations` key generations, signatures and verifications. `progress` is called
@@ -344,8 +381,11 @@ impl Scheme {
             Scheme::BonsaiT53 => run.measure(&BonsaiHash::T { nodes: 53 }),
             Scheme::BonsaiCore => run.measure(&BonsaiHash::Core),
             Scheme::Bonsai { custody } => run.measure(&Bonsai::new(custody)),
+            #[cfg(feature = "extra-rows")]
             Scheme::Sok { log_cells, prover } => run.measure(&sok::Sok::new(log_cells, prover)),
+            #[cfg(feature = "extra-rows")]
             Scheme::SokExpand { prover } => run.measure(&sok::Sok::expand(prover)),
+            #[cfg(feature = "extra-rows")]
             Scheme::SokFull { prover } => {
                 let sok = sok::Sok::full(prover, run.now_ns);
                 run.measure(&sok)
@@ -353,11 +393,35 @@ impl Scheme {
             Scheme::HinokiF128 => run.measure(&hinoki::F128Mul::new()),
             Scheme::HinokiBlake3 => run.measure(&hinoki::Blake3Hash::new()),
             Scheme::BonsaiBlake2 => run.measure(&spend_keys::BonsaiBlake2),
+            #[cfg(feature = "extra-rows")]
             Scheme::MlDsa44 => run.measure(&spend_keys::MlDsa44),
+            #[cfg(feature = "extra-rows")]
             Scheme::SlhDsa128f => run.measure(&spend_keys::SlhDsa128f),
             Scheme::HinokiBinding => run.measure(&hinoki_binding::Binding::new()),
         }
     }
+}
+
+/// How rows read data files too big to build into the firmware: the file at a path, if it exists
+/// and holds at most the given number of bytes. Null until [`set_file_reader`].
+static FILE_READER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Sets how rows read their data files. The firmware reads them from the SD card; a row whose
+/// file cannot be read fails verification.
+pub fn set_file_reader(read: fn(&CStr, usize) -> Option<Vec<u8>>) {
+    FILE_READER.store(read as *mut (), Ordering::Relaxed);
+}
+
+/// Reads a row's data file through the reader [`set_file_reader`] set.
+fn read_file(path: &CStr, max_len: usize) -> Option<Vec<u8>> {
+    let read = FILE_READER.load(Ordering::Relaxed);
+    if read.is_null() {
+        return None;
+    }
+    // SAFETY: only `set_file_reader` stores here, and it stores a pointer to this fn type.
+    let read =
+        unsafe { core::mem::transmute::<*mut (), fn(&CStr, usize) -> Option<Vec<u8>>>(read) };
+    read(path, max_len)
 }
 
 /// Compressions the hashing rows time in their sign step.

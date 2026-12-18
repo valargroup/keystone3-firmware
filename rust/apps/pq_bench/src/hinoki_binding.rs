@@ -7,14 +7,19 @@
 //! `hinoki_device_export` example (branch `adam/hinoki-lowmem-bench`), which also proves the
 //! statement with the stock prover under the same fixed randomness. The row checks that the
 //! device's proof is that proof byte for byte, so it is one the unmodified verifier accepts.
+//!
+//! The key is 1 MB of incompressible data, too much for the signed image, so the device reads it
+//! from the SD card: copy `data/hinoki_binding_key.zst` to the card's root.
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
+    ffi::CStr,
     fmt::Write,
 };
 
 use pasta_curves::pallas::Base as Fp;
+use sha2::{Digest, Sha256};
 
 use crate::{
     hinoki_prover::{self as prover, DeviceKey},
@@ -22,8 +27,14 @@ use crate::{
     us, Bench, Step,
 };
 
-/// The device key, postcard then zstd.
-static KEY: &[u8] = include_bytes!("../data/hinoki_binding_key.zst");
+/// The device key, postcard then zstd, as `data/hinoki_binding_key.zst` on the SD card.
+const KEY_FILE: &CStr = c"0:/hinoki_binding_key.zst";
+/// The key file's size and SHA-256, so a missing or different file fails before decoding.
+const KEY_BYTES: usize = 1_058_953;
+const KEY_SHA256: [u8; 32] = [
+    0xb7, 0xd7, 0x0e, 0x25, 0xed, 0x8b, 0xa4, 0x7f, 0x80, 0x98, 0x36, 0xcf, 0xfc, 0xfc, 0x41, 0x69,
+    0xec, 0x68, 0x8d, 0x55, 0x35, 0xa8, 0x91, 0x33, 0xd4, 0xc5, 0xb0, 0x5d, 0x6f, 0x64, 0xe4, 0x5e,
+];
 /// The statement, the advice tape, the seed, and the expected proof's length and BLAKE3.
 static WITNESS: &[u8] = include_bytes!("../data/hinoki_binding_witness.bin");
 
@@ -135,7 +146,8 @@ pub(crate) struct Expected {
 }
 
 impl Bench for Binding {
-    type SigningKey = Statement;
+    /// `None` when the key file is missing or not the expected one.
+    type SigningKey = Option<Statement>;
     type VerifyingKey = Expected;
     type Signature = Vec<u8>;
 
@@ -153,18 +165,34 @@ impl Bench for Binding {
         now_ns: &mut dyn FnMut() -> u64,
     ) -> (Self::SigningKey, Self::VerifyingKey) {
         let start = now_ns();
+        let (domain, instances, inputs, tape, seed, len, digest): WitnessFile =
+            postcard::from_bytes(WITNESS).expect("the witness file decodes");
+        let expected = Expected {
+            // Widening a u32.
+            len: len as usize,
+            digest,
+        };
+        let Some(key) = crate::read_file(KEY_FILE, KEY_BYTES) else {
+            *self.keygen_trace.borrow_mut() = "key_file=missing".into();
+            return (None, expected);
+        };
+        if key.len() != KEY_BYTES || Sha256::digest(&key)[..] != KEY_SHA256 {
+            *self.keygen_trace.borrow_mut() =
+                format!("key_file=wrong key_file_bytes={}", key.len());
+            return (None, expected);
+        }
+        let read = now_ns();
         let mut decoder = ruzstd::decoding::FrameDecoder::new();
-        decoder.init(KEY).expect("the key is one zstd frame");
+        decoder.init(&key[..]).expect("the key is one zstd frame");
         // The frame header carries the key's size, and the key is about 1.4 MB.
         let mut raw = vec![0; decoder.content_size() as usize];
         let written = decoder
-            .decode_all(KEY, &mut raw)
+            .decode_all(&key, &mut raw)
             .expect("the key's zstd frame decodes");
         assert_eq!(written, raw.len());
         drop(decoder);
+        drop(key);
         let unzstd = now_ns();
-        let (domain, instances, inputs, tape, seed, len, digest): WitnessFile =
-            postcard::from_bytes(WITNESS).expect("the witness file decodes");
         // The key keeps its transcript domain as `&'static`; this leaks a few bytes per run.
         let domain: &'static [u8] = Box::leak(domain.into_boxed_slice());
         let key = DeviceKey::from_bytes(&raw, domain).expect("the key decodes");
@@ -172,29 +200,33 @@ impl Bench for Binding {
         drop(raw);
         let decoded = now_ns();
         *self.keygen_trace.borrow_mut() = format!(
-            "key_zstd_bytes={} key_bytes={raw_len} tape_values={} unzstd_us={} decode_us={}",
-            KEY.len(),
+            "key_zstd_bytes={KEY_BYTES} key_bytes={raw_len} tape_values={} read_us={} unzstd_us={} decode_us={}",
             tape.len(),
-            us(unzstd - start),
+            us(read - start),
+            us(unzstd - read),
             us(decoded - unzstd),
         );
         (
-            Statement {
+            Some(Statement {
                 key,
                 instances,
                 inputs,
                 tape,
                 seed,
-            },
-            Expected {
-                // Widening a u32.
-                len: len as usize,
-                digest,
-            },
+            }),
+            expected,
         )
     }
 
-    fn sign(&self, statement: Statement, now_ns: &mut dyn FnMut() -> u64) -> Self::Signature {
+    fn sign(
+        &self,
+        statement: Option<Statement>,
+        now_ns: &mut dyn FnMut() -> u64,
+    ) -> Self::Signature {
+        let Some(statement) = statement else {
+            *self.sign_trace.borrow_mut() = "no_key".into();
+            return Vec::new();
+        };
         *prover::FIXED_RANDOMNESS
             .lock()
             .expect("one prover at a time") = Some((statement.seed, 0));
