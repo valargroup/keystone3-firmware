@@ -48,6 +48,10 @@ zeroize = { workspace = true }
 app_wallets = { workspace = true }
 app_babylon = { workspace = true, optional = true }
 app_pq_bench = { workspace = true, optional = true }
+# Only to turn on `lowmemory` with the PQ bench: libsecp256k1's precomputed tables shrink from about
+# 1 MB to a few KB, which the bench's image needs to stay under the size a ForgeBox update accepts.
+# ECDSA results are the same, only slower.
+secp256k1-sys = { version = "0.10.1", default-features = false, features = ["lowmemory"], optional = true }
 app_bitcoin = { workspace = true, optional = true }
 app_ethereum = { workspace = true, optional = true }
 app_cardano = { workspace = true, optional = true }
@@ -97,7 +101,7 @@ avalanche = ["dep:app_avalanche"]
 iota = ["dep:app_iota", "dep:bcs"]
 test_cmd = []
 # Hash-based signature benchmark (UART command and About screen); debug and simulator builds only.
-pq-bench = ["dep:app_pq_bench"]
+pq-bench = ["dep:app_pq_bench", "dep:secp256k1-sys"]
 # The bench rows the device build leaves out to keep its image small enough to flash.
 pq-bench-extra-rows = ["pq-bench", "app_pq_bench/extra-rows"]
 

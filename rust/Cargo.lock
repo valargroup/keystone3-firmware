@@ -4626,6 +4626,7 @@ dependencies = [
  "rsa",
  "rust_tools",
  "sandbox_parser",
+ "secp256k1-sys",
  "serde_json",
  "sha1",
  "sha2 0.10.9",

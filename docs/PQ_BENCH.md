@@ -241,6 +241,8 @@ verification. On a Mac the row peaks at 5.7 MB of heap and 43 KB of stack.
 
 The device build leaves out the `sok-sk` rows and the ML-DSA-44 and SLH-DSA rows, whose results are
 below, to make room; the simulator builds them, and the host examples take `--features extra-rows`.
+The bench also builds libsecp256k1 with `lowmemory`, which shrinks its precomputed tables by 1 MB
+and makes the wallet's ECDSA slower but leaves its results unchanged.
 
 
 Rows 22 to 24 time keys for the hardware wallet key binding note's one-use key design. Every spend
