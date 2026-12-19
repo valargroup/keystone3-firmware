@@ -342,20 +342,21 @@ static bool PqBenchCreateTask(PqBenchTask_t *task)
 }
 
 // A sampling profiler for one row. While it is on, each 1 ms SysTick (traceISR_ENTER in
-// FreeRTOSConfig.h) counts the benchmark task's interrupted PC, and its LR, in a PSRAM table keyed
-// by the row's stage. SysTick has the lowest priority, so it only interrupts a task, whose
-// exception frame is at the PSP. Addresses are counted in 16-byte granules of flash.
-#define PQ_PROF_BITS        17
+// FreeRTOSConfig.h) counts the benchmark task's interrupted PC in a PSRAM table keyed by the row's
+// stage. SysTick has the lowest priority, so it only interrupts a task, whose exception frame is at
+// the PSP. Addresses are counted in 16-byte granules of flash. The binding row's PCs fill about
+// 8,300 slots; its LRs were mostly stale and took 109,000 more, so they are no longer counted.
+#define PQ_PROF_BITS        15
 #define PQ_PROF_SLOTS       (1u << PQ_PROF_BITS)
 #define PQ_PROF_PROBES      64
 #define PQ_PROF_STAGES      128
 #define PQ_PROF_MAGIC       0x46505150  // "PQPF"
 #define PQ_PROF_FLASH_BASE  0x01000000u
 #define PQ_PROF_SHIFT       4
-#define PQ_PROF_LR          (1u << 23)
+#define PQ_PROF_GRANULES    (1u << 23)
 
 typedef struct {
-    uint32_t key;               // (stage + 1) << 24 | PQ_PROF_LR if an LR | granule; 0 is empty
+    uint32_t key;               // (stage + 1) << 24 | granule; 0 is empty
     uint32_t count;
 } PqProfSlot_t;
 
@@ -409,8 +410,7 @@ void PqBenchProfileTick(void)
     const uint32_t *frame = (const uint32_t *)psp;
     uint32_t stage = g_pqProfStage < PQ_PROF_STAGES ? g_pqProfStage : PQ_PROF_STAGES - 1;
     uint32_t base = (stage + 1) << 24;
-    PqProfAdd(base | (((frame[6] - PQ_PROF_FLASH_BASE) >> PQ_PROF_SHIFT) & (PQ_PROF_LR - 1)));
-    PqProfAdd(base | PQ_PROF_LR | (((frame[5] - PQ_PROF_FLASH_BASE) >> PQ_PROF_SHIFT) & (PQ_PROF_LR - 1)));
+    PqProfAdd(base | (((frame[6] - PQ_PROF_FLASH_BASE) >> PQ_PROF_SHIFT) & (PQ_PROF_GRANULES - 1)));
     g_pqProf.samples++;
     g_pqProf.stageSamples[stage]++;
 }

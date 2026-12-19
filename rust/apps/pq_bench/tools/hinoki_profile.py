@@ -5,9 +5,9 @@ family, and the hottest 16-byte spots.
 
     hinoki_profile.py hinoki_profile.bin mh1903.elf [llvm-nm] [stage ...]
 
-The firmware's sampler (src/utils/pq_bench.c) counts the benchmark task's PC and LR once per
-1 ms tick. Stage 0 is keygen, 1..15 the prover stages in mark order, 16 encoding the proof, and
-127 verify.
+The firmware's sampler (src/utils/pq_bench.c) counts the benchmark task's PC once per 1 ms
+tick. Profiles from firmware 3d1948fa9 and earlier also hold its LR. Stage 0 is keygen, 1..15
+the prover stages in mark order, 16 encoding the proof, and 127 verify.
 """
 import collections
 import re
@@ -103,7 +103,8 @@ def main():
         print("  functions (PC):")
         for name, count in pcs[stage].most_common(25):
             print(f"    {count * 100 / total:5.1f}% {count:7d}  {short(name)}")
-        print("  callers (LR):")
+        if lrs[stage]:
+            print("  callers (LR):")
         for name, count in lrs[stage].most_common(12):
             print(f"    {count * 100 / total:5.1f}% {count:7d}  {short(name)}")
         print("  hottest 16-byte spots:")
