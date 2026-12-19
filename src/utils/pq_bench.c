@@ -415,6 +415,11 @@ void PqBenchProfileTick(void)
     g_pqProf.stageSamples[stage]++;
 }
 
+size_t pq_bench_heap_largest_free(void)
+{
+    return PqBenchHeapInPsram() ? PsramGetLargestFreeBlockSize() : 0;
+}
+
 bool pq_bench_profile_start(void)
 {
     uint32_t sp = __get_PSP();

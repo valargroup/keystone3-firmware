@@ -329,6 +329,12 @@ impl Bench for Binding {
         for (counter, key) in COUNTERS {
             let _ = write!(line, " {key}={}", counter.swap(0, Ordering::Relaxed));
         }
+        let _ = write!(
+            line,
+            " image_cache_free={} image_cache_bytes={}",
+            crate::hinoki::IMAGE_CACHE_FREE.swap(0, Ordering::Relaxed),
+            crate::hinoki::IMAGE_CACHE_BYTES.swap(0, Ordering::Relaxed),
+        );
         *self.sign_trace.borrow_mut() = line;
         self.proof_bytes.set(proof.len());
         proof

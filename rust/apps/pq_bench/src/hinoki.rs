@@ -11,6 +11,7 @@
 use alloc::{format, string::String, vec::Vec};
 use core::cell::RefCell;
 use core::hint::black_box;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{Bench, Step};
 
@@ -73,6 +74,8 @@ extern "C" {
     /// [`clmul64_rust`] in Thumb assembly, about twice as fast on the Cortex-M4: see
     /// `clmul64_thumb.s`.
     fn pq_bench_clmul64(a: u64, b: u64) -> u128;
+    /// [`mul_rust`] in Thumb assembly, with no Rust between its three carry-less multiplies.
+    fn pq_bench_f128_mul(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64) -> u128;
 }
 
 /// The constant-time 64-bit carry-less multiply the device build of the Hinoki prover
@@ -85,6 +88,36 @@ pub(crate) fn clmul64(a: u64, b: u64) -> u128 {
     #[cfg(not(target_arch = "arm"))]
     let product = clmul64_rust(a, b);
     product
+}
+
+/// Room the binding prover's BitZ GKR still needs once its row-image cache is built: it grew
+/// 1.71 MB past that point on the host, and heap headers and fragmentation take more here.
+const IMAGE_CACHE_RESERVE: usize = 2304 << 10;
+
+/// The largest free heap block when the row-image cache was last sized, and the bytes it got, for
+/// the binding row's sign trace.
+pub(crate) static IMAGE_CACHE_FREE: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static IMAGE_CACHE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_arch = "arm")]
+extern "C" {
+    /// The largest block the Rust heap can allocate now, or 0 when the bench heap is on-chip.
+    fn pq_bench_heap_largest_free() -> usize;
+}
+
+/// The bytes the Hinoki prover's BitZ row-image cache may take, read by its device build: the
+/// largest free heap block less [`IMAGE_CACHE_RESERVE`], so a block that size cannot starve the
+/// GKR. Host builds keep no cache, so their heap peaks stay the device prover's least memory.
+pub(crate) fn image_cache_bytes() -> usize {
+    // SAFETY: the C function only walks the heap's free list with the scheduler suspended.
+    #[cfg(target_arch = "arm")]
+    let free = unsafe { pq_bench_heap_largest_free() };
+    #[cfg(not(target_arch = "arm"))]
+    let free: usize = 0;
+    let bytes = free.saturating_sub(IMAGE_CACHE_RESERVE);
+    IMAGE_CACHE_FREE.store(free, Ordering::Relaxed);
+    IMAGE_CACHE_BYTES.store(bytes, Ordering::Relaxed);
+    bytes
 }
 
 /// Hinoki's own portable carry-less multiply, `carryless_portable` from halo2's
@@ -131,13 +164,28 @@ fn reduce([low, middle, high]: [u128; 3]) -> u128 {
         ^ (spill << 7)
 }
 
-/// A field multiply in constant time.
+/// A field multiply in constant time, in Rust around [`clmul64`].
 #[inline(always)]
-fn mul(a: u128, b: u128) -> u128 {
+fn mul_rust(a: u128, b: u128) -> u128 {
     reduce(product(a, b))
 }
 
-/// A field multiply by shift and add, one bit of `b` at a time, for checking [`mul`].
+/// Hinoki's GF(2^128) multiply in constant time, for the F128 row and the device build of the
+/// Hinoki prover (`binary_field::F128`'s `Mul`): the assembly one on the device, [`mul_rust`]
+/// elsewhere.
+#[inline(always)]
+pub(crate) fn f128_mul(a: u128, b: u128) -> u128 {
+    // SAFETY: `pq_bench_f128_mul` follows the AAPCS and touches no memory but its own stack frame
+    // and its stack arguments.
+    #[cfg(target_arch = "arm")]
+    let product =
+        unsafe { pq_bench_f128_mul(a as u64, (a >> 64) as u64, b as u64, (b >> 64) as u64) };
+    #[cfg(not(target_arch = "arm"))]
+    let product = mul_rust(a, b);
+    product
+}
+
+/// A field multiply by shift and add, one bit of `b` at a time, for checking [`f128_mul`].
 fn mul_reference(mut a: u128, b: u128) -> u128 {
     let mut product = 0;
     for i in 0..128 {
@@ -151,9 +199,9 @@ fn mul_reference(mut a: u128, b: u128) -> u128 {
 
 /// Hinoki's GF(2^128) multiply. The sign step chains [`F128_MULS`] multiplies, so the screen
 /// shows the time of one. The keygen step times the parts and logs them as one `PQTRACE` line,
-/// in nanoseconds per call: the product alone, the reduction alone, one 64-bit carry-less
-/// multiply, and for comparison the Rust one it replaces on the device and Hinoki's own portable
-/// one. It then streams two heap tables, which are in PSRAM on the device, the way Hinoki's
+/// in nanoseconds per call: the whole multiply, the same in Rust around [`clmul64`], the product
+/// alone, the reduction alone, one 64-bit carry-less multiply, and for comparison the Rust one it
+/// replaces on the device and Hinoki's own portable one. It then streams two heap tables, which are in PSRAM on the device, the way Hinoki's
 /// sumcheck and GKR do: a dot product that sums products and reduces once (per pair), and a fold
 /// that halves a table in place (per output).
 pub(crate) struct F128Mul {
@@ -191,6 +239,8 @@ impl Bench for F128Mul {
             }
             (now_ns() - start) / u64::from(PART_CALLS)
         };
+        let mul_ns = per_call(&mut |x| f128_mul(x, factor));
+        let mul_rust_ns = per_call(&mut |x| mul_rust(x, factor));
         let product_ns = per_call(&mut |x| {
             let [low, middle, high] = product(x, factor);
             x ^ low ^ middle ^ high
@@ -222,12 +272,13 @@ impl Bench for F128Mul {
         let start = now_ns();
         for i in 0..TABLE_LEN / 2 {
             let (even, odd) = (left[2 * i], left[2 * i + 1]);
-            left[i] = even ^ mul(factor, even ^ odd);
+            left[i] = even ^ f128_mul(factor, even ^ odd);
         }
         let fold_psram_ns = (now_ns() - start) / (TABLE_LEN / 2) as u64;
         black_box((x, &left));
         *self.parts.borrow_mut() = format!(
-            "product_ns={product_ns} reduce_ns={reduce_ns} clmul64_ns={clmul64_ns} \
+            "mul_ns={mul_ns} mul_rust_ns={mul_rust_ns} \
+             product_ns={product_ns} reduce_ns={reduce_ns} clmul64_ns={clmul64_ns} \
              clmul64_rust_ns={clmul64_rust_ns} clmul64_hinoki_ns={clmul64_hinoki_ns} \
              dot_psram_ns={dot_psram_ns} \
              fold_psram_ns={fold_psram_ns}"
@@ -239,17 +290,18 @@ impl Bench for F128Mul {
         let factor = black_box(FACTOR);
         let mut x = black_box(START);
         for _ in 0..F128_MULS {
-            x = mul(x, factor) ^ STEP;
+            x = f128_mul(x, factor) ^ STEP;
         }
         x
     }
 
-    /// Checks the chain and one multiply against Hinoki's own output, the multiply against the
+    /// Checks the chain and both multiplies against Hinoki's own output, the multiply against the
     /// field's definition, and the carry-less multiplies against Hinoki's.
     fn verify(&self, _key: &(), chain: &u128) -> bool {
         let (a, b) = (START as u64, FACTOR as u64);
         *chain == KAT_CHAIN
-            && mul(START, FACTOR) == KAT_MUL
+            && f128_mul(START, FACTOR) == KAT_MUL
+            && mul_rust(START, FACTOR) == KAT_MUL
             && mul_reference(START, FACTOR) == KAT_MUL
             && clmul64(a, b) == KAT_CLMUL
             && clmul64_rust(a, b) == KAT_CLMUL
@@ -402,12 +454,12 @@ mod tests {
         let mut x = START;
         for i in 0..1_000u128 {
             let y = x.rotate_left(37) ^ i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            assert_eq!(mul(x, y), mul_reference(x, y));
+            assert_eq!(f128_mul(x, y), mul_reference(x, y));
             assert_eq!(
                 clmul64(x as u64, y as u64),
                 clmul64_hinoki(x as u64, y as u64)
             );
-            x = mul(x, y) ^ i;
+            x = f128_mul(x, y) ^ i;
         }
     }
 

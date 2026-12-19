@@ -90,6 +90,10 @@ void pq_bench_profile_stage(uint32_t stage);
 int32_t pq_bench_profile_finish(const char *path);
 void PqBenchProfileTick(void);
 
+// The largest allocation the Rust heap can take now: the PSRAM heap's largest free block, or 0
+// when the bench heap is on-chip. Device only; the Rust side sizes the Hinoki row-image cache by it.
+size_t pq_bench_heap_largest_free(void);
+
 #endif
 
 #endif
