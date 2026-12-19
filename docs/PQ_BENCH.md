@@ -229,7 +229,7 @@ The device does not synthesize the circuit. orchard's `hinoki_device_export` exa
 `adam/hinoki-lowmem-bench`) writes the key and the advice values the prover reads, in order, to
 `data/`, and the row proves from them, so its time leaves out synthesis (about 2.5 ms on a Mac).
 The example also proves with the stock prover under the same fixed randomness, and verify checks
-the device's proof is that proof byte for byte (59,726 bytes, BLAKE3 `fa751bda...`), which the
+the device's proof is that proof byte for byte (59,446 bytes, BLAKE3 `decb735a...`), which the
 unmodified verifier accepts. Keygen's `PQTRACE` line times reading the key (`read_us`, with its
 SHA-256 check), unzstd and decoding, then probes memory (picoseconds per 32-bit access over a 1 MB
 heap buffer and a 16 KB stack buffer, and one 64 KB allocation). Sign's times each prover stage
@@ -241,14 +241,14 @@ logs a `PQPROF` summary. `tools/hinoki_profile.py hinoki_profile.bin mh1903.elf`
 down by function against the build's ELF, and `examples/heap_model.rs` replays the row's
 allocations through a model of the device's PSRAM heap.
 
-The key is 1 MB of incompressible data, which would push the signed image past the size a ForgeBox
-update accepts, so the device reads it from the SD card: copy `data/hinoki_binding_key_split.zst`
-and `data/hinoki_binding_frames.bin` to the card's root and leave the card in. Without them, keygen
-logs `key_file=missing` or `frames_file=missing` and the row fails verification. The second file is
-the 813 KB of zstd frames that hold the key's BLAKE2b schedule. Only the witness and the ring switch
-read them, so after the witness their memory holds BitZ row images instead, and the ring switch
-reads them from the card again (`schedule_reload_us`). On a Mac the row peaks at 5.7 MB of heap and
-43 KB of stack.
+The key is 457 KB of incompressible data in two files. At 1 MB it pushed the signed image past the
+size a ForgeBox update accepts, so the device reads it from the SD card: copy
+`data/hinoki_binding_key_split.zst` and `data/hinoki_binding_frames.bin` to the card's root and
+leave the card in. Without them, keygen logs `key_file=missing` or `frames_file=missing` and the
+row fails verification. The second file is the 187 KB of zstd frames that hold the key's BLAKE2b
+schedule. Only the witness and the ring switch read them, so after the witness their memory holds
+BitZ row images instead, and the ring switch reads them from the card again
+(`schedule_reload_us`). On a Mac the row peaks at 5.4 MB of heap and 43 KB of stack.
 
 The device build leaves out the `sok-sk` rows and the ML-DSA-44 and SLH-DSA rows, whose results are
 below, to make room; the simulator builds them, and the host examples take `--features extra-rows`.
