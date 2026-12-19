@@ -105,19 +105,36 @@ extern "C" {
     fn pq_bench_heap_largest_free() -> usize;
 }
 
-/// The bytes the Hinoki prover's BitZ row-image cache may take, read by its device build: the
-/// largest free heap block less [`IMAGE_CACHE_RESERVE`], so a block that size cannot starve the
-/// GKR. Host builds keep no cache, so their heap peaks stay the device prover's least memory.
-pub(crate) fn image_cache_bytes() -> usize {
+pub(crate) use crate::hinoki_binding::with_schedule_frame;
+
+/// Empty buffers for the Hinoki prover's BitZ row-image cache, for up to `bytes` of images, read
+/// by its device build. The first is the memory the binding row's schedule frames held, which it
+/// lends while the prover isn't walking the schedule. On a device the second is the largest free
+/// heap block less [`IMAGE_CACHE_RESERVE`], so a block that size cannot starve the GKR. Host
+/// builds take no new memory, so their heap peaks stay the device prover's.
+pub(crate) fn image_cache_buffers(bytes: usize) -> Vec<Vec<u128>> {
+    let mut buffers: Vec<Vec<u128>> = crate::hinoki_binding::lend_schedule_memory()
+        .into_iter()
+        .collect();
+    let lent = buffers
+        .iter()
+        .map(|buffer| buffer.capacity() * 16)
+        .sum::<usize>();
     // SAFETY: the C function only walks the heap's free list with the scheduler suspended.
     #[cfg(target_arch = "arm")]
     let free = unsafe { pq_bench_heap_largest_free() };
     #[cfg(not(target_arch = "arm"))]
     let free: usize = 0;
-    let bytes = free.saturating_sub(IMAGE_CACHE_RESERVE);
+    let words = free
+        .saturating_sub(IMAGE_CACHE_RESERVE)
+        .min(bytes.saturating_sub(lent))
+        / 16;
+    if words > 0 {
+        buffers.push(Vec::with_capacity(words));
+    }
     IMAGE_CACHE_FREE.store(free, Ordering::Relaxed);
-    IMAGE_CACHE_BYTES.store(bytes, Ordering::Relaxed);
-    bytes
+    IMAGE_CACHE_BYTES.store(lent + words * 16, Ordering::Relaxed);
+    buffers
 }
 
 /// Hinoki's own portable carry-less multiply, `carryless_portable` from halo2's

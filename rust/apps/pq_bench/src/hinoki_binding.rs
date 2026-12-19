@@ -9,7 +9,8 @@
 //! device's proof is that proof byte for byte, so it is one the unmodified verifier accepts.
 //!
 //! The key is 1 MB of incompressible data, too much for the signed image, so the device reads it
-//! from the SD card: copy `data/hinoki_binding_key.zst` to the card's root.
+//! from the SD card: copy `data/hinoki_binding_key_split.zst` and `data/hinoki_binding_frames.bin`
+//! to the card's root. The second holds the key's binary schedule (see [`Schedule`]).
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
@@ -27,13 +28,22 @@ use crate::{
     us, Bench, Step,
 };
 
-/// The device key, postcard then zstd, as `data/hinoki_binding_key.zst` on the SD card.
-const KEY_FILE: &CStr = c"0:/hinoki_binding_key.zst";
+/// The device key without its schedule frames, postcard then zstd, as
+/// `data/hinoki_binding_key_split.zst` on the SD card.
+const KEY_FILE: &CStr = c"0:/hinoki_binding_key_split.zst";
 /// The key file's size and SHA-256, so a missing or different file fails before decoding.
-const KEY_BYTES: usize = 1_058_953;
+const KEY_BYTES: usize = 270_756;
 const KEY_SHA256: [u8; 32] = [
-    0xb7, 0xd7, 0x0e, 0x25, 0xed, 0x8b, 0xa4, 0x7f, 0x80, 0x98, 0x36, 0xcf, 0xfc, 0xfc, 0x41, 0x69,
-    0xec, 0x68, 0x8d, 0x55, 0x35, 0xa8, 0x91, 0x33, 0xd4, 0xc5, 0xb0, 0x5d, 0x6f, 0x64, 0xe4, 0x5e,
+    0x6d, 0x7f, 0x54, 0x6d, 0xa1, 0x40, 0x78, 0xd5, 0x71, 0xa7, 0x2f, 0x1c, 0xac, 0xea, 0x5a, 0xbb,
+    0x44, 0x05, 0xf4, 0xe6, 0x76, 0xc9, 0x70, 0x48, 0xf6, 0xb4, 0x47, 0x83, 0xf9, 0xa4, 0x80, 0x52,
+];
+/// The key's schedule frames, as `data/hinoki_binding_frames.bin` on the SD card.
+const FRAMES_FILE: &CStr = c"0:/hinoki_binding_frames.bin";
+/// The frames file's size and SHA-256.
+const FRAMES_BYTES: usize = 814_913;
+const FRAMES_SHA256: [u8; 32] = [
+    0x1a, 0x30, 0xe3, 0x57, 0x44, 0xc9, 0x4e, 0x91, 0x8d, 0x94, 0x33, 0xff, 0x1c, 0x36, 0xb0, 0xdb,
+    0x31, 0xf0, 0xd7, 0x79, 0x23, 0xa3, 0x2c, 0x78, 0x82, 0x65, 0xed, 0xc2, 0xb5, 0xac, 0x44, 0x1e,
 ];
 /// The statement, the advice tape, the seed, and the expected proof's length and BLAKE3.
 static WITNESS: &[u8] = include_bytes!("../data/hinoki_binding_witness.bin");
@@ -98,19 +108,179 @@ static MARKS: Marks = Marks {
     seen: RefCell::new(Vec::new()),
 };
 
-/// Records the time a prover stage ended, while [`Binding::sign`] proves.
+/// The run's clock, while [`Binding::sign`] proves.
+fn now() -> Option<u64> {
+    // SAFETY: see `Marks`.
+    MARKS.clock.get().map(|clock| unsafe { (*clock)() })
+}
+
+/// Records the time a prover stage ended, while [`Binding::sign`] proves, and moves the schedule
+/// frames out of memory and back at the stages that stop and start walking the schedule.
 fn mark(name: &str) {
     crate::observe_stage(name);
-    let Some(clock) = MARKS.clock.get() else {
-        return;
+    if name == STAGES[0].0 {
+        SCHEDULE.lend_frames();
+    }
+    if let Some(now) = now() {
+        let key = STAGES
+            .iter()
+            .find(|(stage, _)| *stage == name)
+            .map_or("other", |(_, key)| key);
+        MARKS.seen.borrow_mut().push((key, now));
+    }
+    if name == RING_START {
+        let start = now();
+        SCHEDULE.reload_frames();
+        if let (Some(start), Some(end)) = (start, now()) {
+            SCHEDULE_RELOAD_NS.swap(end - start, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The stage mark after which the ring switch walks the schedule again.
+const RING_START: &str = "  opening: masked binary claim";
+
+/// Time the last proof spent reading the schedule frames back, part of the ring switch's time.
+static SCHEDULE_RELOAD_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The device key's binary schedule frames, which it keeps apart from the key. Only the witness
+/// and the ring switch walk the schedule, so after the witness the frames' memory goes to BitZ's
+/// row-image cache, and the frames come back from the SD card for the ring switch.
+struct Schedule {
+    state: RefCell<Option<Frames>>,
+    /// Memory the frames held, lent to the image cache until BitZ takes it.
+    lent: RefCell<Option<Vec<u128>>>,
+}
+
+/// The frames, and where each one ends.
+struct Frames {
+    ends: Vec<usize>,
+    bytes: FrameBytes,
+}
+
+enum FrameBytes {
+    /// Read at keygen into words, so their memory can hold image-cache entries later.
+    Words(Vec<u128>, usize),
+    /// Read back from the card: the whole file, frames from the offset.
+    File(Vec<u8>, usize),
+    /// Lent to the image cache.
+    Lent,
+}
+
+// SAFETY: the bench runs on one task.
+unsafe impl Sync for Schedule {}
+
+static SCHEDULE: Schedule = Schedule {
+    state: RefCell::new(None),
+    lent: RefCell::new(None),
+};
+
+/// The frame count, each frame's length and the frames, lengths as little-endian `u32`, as
+/// [`FRAMES_FILE`] holds them: each frame's end and where the frames start.
+fn frame_ends(file: &[u8]) -> Option<(Vec<usize>, usize)> {
+    let word = |at: usize| -> Option<usize> {
+        let bytes = file.get(at..at + 4)?;
+        // Widening a u32.
+        Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
     };
-    // SAFETY: see `Marks`.
-    let now = unsafe { (*clock)() };
-    let key = STAGES
-        .iter()
-        .find(|(stage, _)| *stage == name)
-        .map_or("other", |(_, key)| key);
-    MARKS.seen.borrow_mut().push((key, now));
+    let count = word(0)?;
+    let start = 4 + 4 * count;
+    let mut ends = Vec::with_capacity(count);
+    let mut end = 0;
+    for i in 0..count {
+        end += word(4 + 4 * i)?;
+        ends.push(end);
+    }
+    (start + end == file.len()).then_some((ends, start))
+}
+
+impl Schedule {
+    /// Holds the frames in `file`, as [`FRAMES_FILE`] holds them, copied into words.
+    fn load(&self, file: &[u8]) -> Option<()> {
+        let (ends, start) = frame_ends(file)?;
+        let frames = &file[start..];
+        let words = frames
+            .chunks(16)
+            .map(|chunk| {
+                let mut word = [0; 16];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u128::from_le_bytes(word)
+            })
+            .collect();
+        *self.state.borrow_mut() = Some(Frames {
+            ends,
+            bytes: FrameBytes::Words(words, frames.len()),
+        });
+        Some(())
+    }
+
+    /// Moves the frames' memory to [`Schedule::lent`].
+    fn lend_frames(&self) {
+        let mut state = self.state.borrow_mut();
+        let Some(frames) = state.as_mut() else {
+            return;
+        };
+        if let FrameBytes::Words(words, _) = core::mem::replace(&mut frames.bytes, FrameBytes::Lent)
+        {
+            *self.lent.borrow_mut() = Some(words);
+        }
+    }
+
+    /// Reads the frames back from the card, dropping their memory if BitZ didn't take it.
+    fn reload_frames(&self) {
+        drop(self.lent.borrow_mut().take());
+        let mut state = self.state.borrow_mut();
+        let Some(frames) = state.as_mut() else {
+            return;
+        };
+        if !matches!(frames.bytes, FrameBytes::Lent) {
+            return;
+        }
+        let file = crate::read_file(FRAMES_FILE, FRAMES_BYTES)
+            .expect("the schedule frames file read at keygen reads again");
+        let (ends, start) = frame_ends(&file).expect("the frames file is still well formed");
+        assert!(
+            ends == frames.ends,
+            "the frames file is the one read at keygen"
+        );
+        frames.bytes = FrameBytes::File(file, start);
+    }
+
+    /// Drops the frames.
+    fn clear(&self) {
+        *self.state.borrow_mut() = None;
+        *self.lent.borrow_mut() = None;
+    }
+}
+
+/// Memory the binding row's schedule frames held, emptied, for the prover's row-image cache.
+pub(crate) fn lend_schedule_memory() -> Option<Vec<u128>> {
+    let mut words = SCHEDULE.lent.borrow_mut().take()?;
+    words.clear();
+    Some(words)
+}
+
+/// Calls `visit` with frame `index` of the binding key's schedule, read by the prover's device
+/// build in place of the frames a host key holds.
+pub(crate) fn with_schedule_frame<R>(index: usize, visit: impl FnOnce(&[u8]) -> R) -> R {
+    let state = SCHEDULE.state.borrow();
+    let frames = state
+        .as_ref()
+        .expect("the binding key's schedule frames are loaded");
+    let bytes: &[u8] = match &frames.bytes {
+        // SAFETY: `words` holds at least `len` initialized bytes, and any byte is a valid u8.
+        FrameBytes::Words(words, len) => unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), *len)
+        },
+        FrameBytes::File(file, start) => &file[*start..],
+        FrameBytes::Lent => {
+            panic!("the prover walks the schedule only while its frames are in memory")
+        }
+    };
+    let begin = index
+        .checked_sub(1)
+        .map_or(0, |previous| frames.ends[previous]);
+    visit(&bytes[begin..frames.ends[index]])
 }
 
 /// Times memory for the keygen trace, outside keygen's own timings, in picoseconds per 32-bit
@@ -225,6 +395,21 @@ impl Bench for Binding {
             len: len as usize,
             digest,
         };
+        SCHEDULE.clear();
+        let Some(frames) = crate::read_file(FRAMES_FILE, FRAMES_BYTES) else {
+            *self.keygen_trace.borrow_mut() = "frames_file=missing".into();
+            return (None, expected);
+        };
+        if frames.len() != FRAMES_BYTES
+            || Sha256::digest(&frames)[..] != FRAMES_SHA256
+            || SCHEDULE.load(&frames).is_none()
+        {
+            *self.keygen_trace.borrow_mut() =
+                format!("frames_file=wrong frames_file_bytes={}", frames.len());
+            return (None, expected);
+        }
+        drop(frames);
+        let framed = now_ns();
         let Some(key) = crate::read_file(KEY_FILE, KEY_BYTES) else {
             *self.keygen_trace.borrow_mut() = "key_file=missing".into();
             return (None, expected);
@@ -253,9 +438,10 @@ impl Bench for Binding {
         drop(raw);
         let decoded = now_ns();
         *self.keygen_trace.borrow_mut() = format!(
-            "key_zstd_bytes={KEY_BYTES} key_bytes={raw_len} tape_values={} read_us={} unzstd_us={} decode_us={} {}",
+            "key_zstd_bytes={KEY_BYTES} key_bytes={raw_len} frames_bytes={FRAMES_BYTES} tape_values={} frames_us={} read_us={} unzstd_us={} decode_us={} {}",
             tape.len(),
-            us(read - start),
+            us(framed - start),
+            us(read - framed),
             us(unzstd - read),
             us(decoded - unzstd),
             memory_probe(now_ns),
@@ -331,10 +517,12 @@ impl Bench for Binding {
         }
         let _ = write!(
             line,
-            " image_cache_free={} image_cache_bytes={}",
+            " image_cache_free={} image_cache_bytes={} schedule_reload_us={}",
             crate::hinoki::IMAGE_CACHE_FREE.swap(0, Ordering::Relaxed),
             crate::hinoki::IMAGE_CACHE_BYTES.swap(0, Ordering::Relaxed),
+            us(SCHEDULE_RELOAD_NS.swap(0, Ordering::Relaxed)),
         );
+        SCHEDULE.clear();
         *self.sign_trace.borrow_mut() = line;
         self.proof_bytes.set(proof.len());
         proof

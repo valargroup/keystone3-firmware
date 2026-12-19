@@ -235,16 +235,20 @@ SHA-256 check), unzstd and decoding, then probes memory (picoseconds per 32-bit 
 heap buffer and a 16 KB stack buffer, and one 64 KB allocation). Sign's times each prover stage
 and counts its field products, hashes and grinding tries.
 
-The device also profiles the row. Each 1 ms tick counts the bench task's PC and LR under the
-prover stage running, and the row writes the counts to `hinoki_profile.bin` on the SD card and
+The device also profiles the row. Each 1 ms tick counts the bench task's PC under the prover
+stage running, and the row writes the counts to `hinoki_profile.bin` on the SD card and
 logs a `PQPROF` summary. `tools/hinoki_profile.py hinoki_profile.bin mh1903.elf` breaks each stage
 down by function against the build's ELF, and `examples/heap_model.rs` replays the row's
 allocations through a model of the device's PSRAM heap.
 
 The key is 1 MB of incompressible data, which would push the signed image past the size a ForgeBox
-update accepts, so the device reads it from the SD card: copy `data/hinoki_binding_key.zst` to the
-card's root and leave the card in. Without it, keygen logs `key_file=missing` and the row fails
-verification. On a Mac the row peaks at 5.7 MB of heap and 43 KB of stack.
+update accepts, so the device reads it from the SD card: copy `data/hinoki_binding_key_split.zst`
+and `data/hinoki_binding_frames.bin` to the card's root and leave the card in. Without them, keygen
+logs `key_file=missing` or `frames_file=missing` and the row fails verification. The second file is
+the 813 KB of zstd frames that hold the key's BLAKE2b schedule. Only the witness and the ring switch
+read them, so after the witness their memory holds BitZ row images instead, and the ring switch
+reads them from the card again (`schedule_reload_us`). On a Mac the row peaks at 5.7 MB of heap and
+43 KB of stack.
 
 The device build leaves out the `sok-sk` rows and the ML-DSA-44 and SLH-DSA rows, whose results are
 below, to make room; the simulator builds them, and the host examples take `--features extra-rows`.

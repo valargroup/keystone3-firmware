@@ -345,8 +345,8 @@ static bool PqBenchCreateTask(PqBenchTask_t *task)
 // FreeRTOSConfig.h) counts the benchmark task's interrupted PC in a PSRAM table keyed by the row's
 // stage. SysTick has the lowest priority, so it only interrupts a task, whose exception frame is at
 // the PSP. Addresses are counted in 16-byte granules of flash. The binding row's PCs fill about
-// 8,300 slots; its LRs were mostly stale and took 109,000 more, so they are no longer counted.
-#define PQ_PROF_BITS        15
+// 7,600 slots; its LRs were mostly stale and took 109,000 more, so they are no longer counted.
+#define PQ_PROF_BITS        14
 #define PQ_PROF_SLOTS       (1u << PQ_PROF_BITS)
 #define PQ_PROF_PROBES      64
 #define PQ_PROF_STAGES      128
