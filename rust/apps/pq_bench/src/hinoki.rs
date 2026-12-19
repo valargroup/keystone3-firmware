@@ -53,8 +53,10 @@ fn bmul32(x: u32, y: u32) -> u64 {
 }
 
 /// A 64-by-64-bit carry-less multiply from three [`bmul32`] calls (Karatsuba). The device
-/// build of the Hinoki prover (`hinoki_prover`) multiplies with it.
-#[inline(always)]
+/// build of the Hinoki prover (`hinoki_prover`) multiplies with it. It stays out of line: inlined
+/// into every field product, it made the prover's hot loops far bigger than the device's 32 KB
+/// flash cache, and they ran about three times slower than their instructions.
+#[inline(never)]
 pub(crate) fn clmul64(a: u64, b: u64) -> u128 {
     let (a0, a1) = (a as u32, (a >> 32) as u32);
     let (b0, b1) = (b as u32, (b >> 32) as u32);
