@@ -185,6 +185,10 @@ standard names. */
 /* Section where parameter definitions can be added (for instance, to override default ones in FreeRTOS.h) */
 #include "low_power.h"
 #define configPRE_SLEEP_PROCESSING( x ) {x = 0; EnterCpuSleep();}
+/* The PQ benchmark's sampling profiler (src/utils/pq_bench.c) counts where its task is on each
+   tick. Weak, so builds without the benchmark leave the tick handler unchanged. */
+void PqBenchProfileTick(void) __attribute__((weak));
+#define traceISR_ENTER() do { if (PqBenchProfileTick != 0) { PqBenchProfileTick(); } } while (0)
 /* USER CODE END Defines */
 
 #endif /* FREERTOS_CONFIG_H */

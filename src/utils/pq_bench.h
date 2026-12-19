@@ -81,6 +81,15 @@ const char *PqBenchStepName(uint32_t step);
 // The device reads the SD card ("0:/..."); the simulator has none and always returns -1.
 int32_t pq_bench_read_file(const char *path, uint8_t *buf, uint32_t len);
 
+// A sampling profiler for one row, called from the Rust side. start returns false when it cannot
+// run (the simulator, or no PSRAM for its table); stage sets the stage later samples count under;
+// finish writes the table to `path` on the SD card, logs a PQPROF summary, and returns 0 when the
+// file was written. PqBenchProfileTick runs from the SysTick handler.
+bool pq_bench_profile_start(void);
+void pq_bench_profile_stage(uint32_t stage);
+int32_t pq_bench_profile_finish(const char *path);
+void PqBenchProfileTick(void);
+
 #endif
 
 #endif

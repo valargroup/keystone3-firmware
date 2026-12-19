@@ -100,6 +100,7 @@ static MARKS: Marks = Marks {
 
 /// Records the time a prover stage ended, while [`Binding::sign`] proves.
 fn mark(name: &str) {
+    crate::observe_stage(name);
     let Some(clock) = MARKS.clock.get() else {
         return;
     };
@@ -110,6 +111,58 @@ fn mark(name: &str) {
         .find(|(stage, _)| *stage == name)
         .map_or("other", |(_, key)| key);
     MARKS.seen.borrow_mut().push((key, now));
+}
+
+/// Times memory for the keygen trace, outside keygen's own timings, in picoseconds per 32-bit
+/// access: random reads, sequential reads and sequential writes over a 1 MB heap buffer (PSRAM on
+/// the device), the same random reads over a 16 KB stack buffer (on-chip SRAM with the default
+/// stack), and one 64 KB allocation and free (the device zeroes every allocation). Random reads
+/// include a xorshift step to pick the index, so the stack figure is their baseline.
+#[inline(never)]
+fn memory_probe(now_ns: &mut dyn FnMut() -> u64) -> String {
+    const READS: u64 = 1 << 16;
+    fn random(words: &[u32], now_ns: &mut dyn FnMut() -> u64) -> u64 {
+        let mask = words.len() - 1;
+        let (mut x, mut sum) = (0x9e37_79b9u32, 0u32);
+        let start = now_ns();
+        for _ in 0..READS {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            // Widening a u32.
+            sum = sum.wrapping_add(words[x as usize & mask]);
+        }
+        core::hint::black_box(sum);
+        (now_ns() - start) * 1000 / READS
+    }
+    let mut heap = vec![1u32; 1 << 18];
+    let mut stack = [1u32; 1 << 12];
+    core::hint::black_box(&mut stack);
+    let heap_random = random(&heap, now_ns);
+    let stack_random = random(&stack, now_ns);
+    let start = now_ns();
+    let sum = heap.iter().fold(0u32, |sum, &word| sum.wrapping_add(word));
+    core::hint::black_box(sum);
+    let read = now_ns();
+    for (i, word) in heap.iter_mut().enumerate() {
+        // Truncating is fine: only the write matters.
+        *word = i as u32;
+    }
+    core::hint::black_box(&mut heap);
+    let written = now_ns();
+    let words = heap.len() as u64;
+    drop(heap);
+    let start_alloc = now_ns();
+    let block: Vec<u8> = Vec::with_capacity(1 << 16);
+    core::hint::black_box(&block);
+    drop(block);
+    let freed = now_ns();
+    format!(
+        "heap_random_ps={heap_random} stack_random_ps={stack_random} heap_read_ps={} heap_write_ps={} alloc_64k_ns={}",
+        (read - start) * 1000 / words,
+        (written - read) * 1000 / words,
+        freed - start_alloc,
+    )
 }
 
 /// Proves the binding statement from the stored key and advice tape. Its keygen step loads the
@@ -200,11 +253,12 @@ impl Bench for Binding {
         drop(raw);
         let decoded = now_ns();
         *self.keygen_trace.borrow_mut() = format!(
-            "key_zstd_bytes={KEY_BYTES} key_bytes={raw_len} tape_values={} read_us={} unzstd_us={} decode_us={}",
+            "key_zstd_bytes={KEY_BYTES} key_bytes={raw_len} tape_values={} read_us={} unzstd_us={} decode_us={} {}",
             tape.len(),
             us(read - start),
             us(unzstd - read),
             us(decoded - unzstd),
+            memory_probe(now_ns),
         );
         (
             Some(Statement {

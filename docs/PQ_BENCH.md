@@ -231,8 +231,15 @@ The device does not synthesize the circuit. orchard's `hinoki_device_export` exa
 The example also proves with the stock prover under the same fixed randomness, and verify checks
 the device's proof is that proof byte for byte (59,726 bytes, BLAKE3 `fa751bda...`), which the
 unmodified verifier accepts. Keygen's `PQTRACE` line times reading the key (`read_us`, with its
-SHA-256 check), unzstd and decoding, and sign's times each prover stage and counts its field
-products, hashes and grinding tries.
+SHA-256 check), unzstd and decoding, then probes memory (picoseconds per 32-bit access over a 1 MB
+heap buffer and a 16 KB stack buffer, and one 64 KB allocation). Sign's times each prover stage
+and counts its field products, hashes and grinding tries.
+
+The device also profiles the row. Each 1 ms tick counts the bench task's PC and LR under the
+prover stage running, and the row writes the counts to `hinoki_profile.bin` on the SD card and
+logs a `PQPROF` summary. `tools/hinoki_profile.py hinoki_profile.bin mh1903.elf` breaks each stage
+down by function against the build's ELF, and `examples/heap_model.rs` replays the row's
+allocations through a model of the device's PSRAM heap.
 
 The key is 1 MB of incompressible data, which would push the signed image past the size a ForgeBox
 update accepts, so the device reads it from the SD card: copy `data/hinoki_binding_key.zst` to the

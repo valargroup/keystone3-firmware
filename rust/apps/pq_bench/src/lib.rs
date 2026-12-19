@@ -402,6 +402,26 @@ impl Scheme {
     }
 }
 
+/// Called with each Hinoki prover stage name as the binding row marks the stage's end. Null until
+/// [`set_stage_observer`].
+static STAGE_OBSERVER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Sets the function told about each Hinoki prover stage: the firmware's profiler, or a host
+/// heap model.
+pub fn set_stage_observer(observe: fn(&str)) {
+    STAGE_OBSERVER.store(observe as *mut (), Ordering::Relaxed);
+}
+
+/// Tells the stage observer, if one is set, that a prover stage ended.
+fn observe_stage(name: &str) {
+    let observe = STAGE_OBSERVER.load(Ordering::Relaxed);
+    if !observe.is_null() {
+        // SAFETY: only `set_stage_observer` stores here, from a `fn(&str)`.
+        let observe: fn(&str) = unsafe { core::mem::transmute(observe) };
+        observe(name);
+    }
+}
+
 /// How rows read data files too big to build into the firmware: the file at a path, if it exists
 /// and holds at most the given number of bytes. Null until [`set_file_reader`].
 static FILE_READER: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());

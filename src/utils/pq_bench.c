@@ -62,6 +62,23 @@ int32_t pq_bench_read_file(const char *path, uint8_t *buf, uint32_t len)
     return -1;
 }
 
+// The simulator has no SysTick to sample from, so it never profiles.
+bool pq_bench_profile_start(void)
+{
+    return false;
+}
+
+void pq_bench_profile_stage(uint32_t stage)
+{
+    (void)stage;
+}
+
+int32_t pq_bench_profile_finish(const char *path)
+{
+    (void)path;
+    return -1;
+}
+
 static void SaveRecord(void)
 {
 }
@@ -271,6 +288,7 @@ typedef struct {
     const char *name;
     uint32_t stackBytes;
     bool onChip;
+    void *stack;
     osThreadId_t id;
     StaticTask_t control;
 } PqBenchTask_t;
@@ -319,7 +337,160 @@ static bool PqBenchCreateTask(PqBenchTask_t *task)
         snprintf(g_pqBenchError, sizeof(g_pqBenchError), "Could not create the benchmark task.");
         return false;
     }
+    task->stack = stack;
     return true;
+}
+
+// A sampling profiler for one row. While it is on, each 1 ms SysTick (traceISR_ENTER in
+// FreeRTOSConfig.h) counts the benchmark task's interrupted PC, and its LR, in a PSRAM table keyed
+// by the row's stage. SysTick has the lowest priority, so it only interrupts a task, whose
+// exception frame is at the PSP. Addresses are counted in 16-byte granules of flash.
+#define PQ_PROF_BITS        17
+#define PQ_PROF_SLOTS       (1u << PQ_PROF_BITS)
+#define PQ_PROF_PROBES      64
+#define PQ_PROF_STAGES      128
+#define PQ_PROF_MAGIC       0x46505150  // "PQPF"
+#define PQ_PROF_FLASH_BASE  0x01000000u
+#define PQ_PROF_SHIFT       4
+#define PQ_PROF_LR          (1u << 23)
+
+typedef struct {
+    uint32_t key;               // (stage + 1) << 24 | PQ_PROF_LR if an LR | granule; 0 is empty
+    uint32_t count;
+} PqProfSlot_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t slots;
+    uint32_t flashBase;
+    uint32_t shift;
+    uint32_t samples;           // ticks that found the benchmark task running
+    uint32_t other;             // ticks that found another task running
+    uint32_t dropped;           // keys that found no free slot
+    uint32_t stageSamples[PQ_PROF_STAGES];
+} PqProfHeader_t;
+
+static PqProfSlot_t *g_pqProfTable;
+static volatile uint32_t g_pqProfOn;
+static volatile uint32_t g_pqProfStage;
+static uint32_t g_pqProfStackLow, g_pqProfStackHigh;
+static PqProfHeader_t g_pqProf;
+
+static void PqProfAdd(uint32_t key)
+{
+    uint32_t slot = (key * 0x9E3779B1u) >> (32 - PQ_PROF_BITS);
+    for (uint32_t probe = 0; probe < PQ_PROF_PROBES; probe++) {
+        PqProfSlot_t *entry = &g_pqProfTable[slot];
+        if (entry->key == key) {
+            entry->count++;
+            return;
+        }
+        if (entry->key == 0) {
+            entry->key = key;
+            entry->count = 1;
+            return;
+        }
+        slot = (slot + 1) & (PQ_PROF_SLOTS - 1);
+    }
+    g_pqProf.dropped++;
+}
+
+void PqBenchProfileTick(void)
+{
+    if (!g_pqProfOn) {
+        return;
+    }
+    uint32_t psp = __get_PSP();
+    if (psp < g_pqProfStackLow || psp + 32 > g_pqProfStackHigh) {
+        g_pqProf.other++;
+        return;
+    }
+    const uint32_t *frame = (const uint32_t *)psp;
+    uint32_t stage = g_pqProfStage < PQ_PROF_STAGES ? g_pqProfStage : PQ_PROF_STAGES - 1;
+    uint32_t base = (stage + 1) << 24;
+    PqProfAdd(base | (((frame[6] - PQ_PROF_FLASH_BASE) >> PQ_PROF_SHIFT) & (PQ_PROF_LR - 1)));
+    PqProfAdd(base | PQ_PROF_LR | (((frame[5] - PQ_PROF_FLASH_BASE) >> PQ_PROF_SHIFT) & (PQ_PROF_LR - 1)));
+    g_pqProf.samples++;
+    g_pqProf.stageSamples[stage]++;
+}
+
+bool pq_bench_profile_start(void)
+{
+    uint32_t sp = __get_PSP();
+    const PqBenchTask_t *running = NULL;
+    for (uint32_t i = 0; i < sizeof(g_pqBenchTasks) / sizeof(g_pqBenchTasks[0]); i++) {
+        uint32_t low = (uint32_t)g_pqBenchTasks[i].stack;
+        if (low != 0 && sp >= low && sp < low + g_pqBenchTasks[i].stackBytes) {
+            running = &g_pqBenchTasks[i];
+        }
+    }
+    if (running == NULL || g_pqProfTable != NULL) {
+        return false;
+    }
+    g_pqProfTable = PsramMalloc(PQ_PROF_SLOTS * sizeof(PqProfSlot_t));
+    if (g_pqProfTable == NULL) {
+        return false;
+    }
+    memset(g_pqProfTable, 0, PQ_PROF_SLOTS * sizeof(PqProfSlot_t));
+    memset(&g_pqProf, 0, sizeof(g_pqProf));
+    g_pqProf.magic = PQ_PROF_MAGIC;
+    g_pqProf.version = 1;
+    g_pqProf.slots = PQ_PROF_SLOTS;
+    g_pqProf.flashBase = PQ_PROF_FLASH_BASE;
+    g_pqProf.shift = PQ_PROF_SHIFT;
+    g_pqProfStackLow = (uint32_t)running->stack;
+    g_pqProfStackHigh = g_pqProfStackLow + running->stackBytes;
+    g_pqProfStage = 0;
+    __DSB();
+    g_pqProfOn = 1;
+    return true;
+}
+
+void pq_bench_profile_stage(uint32_t stage)
+{
+    g_pqProfStage = stage;
+}
+
+int32_t pq_bench_profile_finish(const char *path)
+{
+    if (g_pqProfTable == NULL) {
+        return -1;
+    }
+    g_pqProfOn = 0;
+    __DSB();
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < PQ_PROF_SLOTS; i++) {
+        used += g_pqProfTable[i].key != 0;
+    }
+    FIL fp;
+    UINT wrote = 0, wroteTable = 0;
+    FRESULT res = f_open(&fp, path, FA_CREATE_ALWAYS | FA_WRITE);
+    if (res == FR_OK) {
+        res = f_write(&fp, &g_pqProf, sizeof(g_pqProf), &wrote);
+        if (res == FR_OK) {
+            res = f_write(&fp, g_pqProfTable, PQ_PROF_SLOTS * sizeof(PqProfSlot_t), &wroteTable);
+        }
+        f_close(&fp);
+    }
+    bool ok = res == FR_OK && wrote == sizeof(g_pqProf) && wroteTable == PQ_PROF_SLOTS * sizeof(PqProfSlot_t);
+    char line[256];
+    snprintf(line, sizeof(line), "PQPROF file=%s written=%d samples=%lu other=%lu dropped=%lu slots_used=%lu", path,
+             ok ? 1 : 0, (unsigned long)g_pqProf.samples, (unsigned long)g_pqProf.other,
+             (unsigned long)g_pqProf.dropped, (unsigned long)used);
+    PqBenchLog(line);
+    // The per-stage counts also go to the log, in case the file cannot be written.
+    int len = snprintf(line, sizeof(line), "PQPROFSTAGES");
+    for (uint32_t i = 0; i < PQ_PROF_STAGES && len < (int)sizeof(line) - 16; i++) {
+        if (g_pqProf.stageSamples[i] != 0) {
+            len += snprintf(line + len, sizeof(line) - len, " %lu=%lu", (unsigned long)i,
+                            (unsigned long)g_pqProf.stageSamples[i]);
+        }
+    }
+    PqBenchLog(line);
+    PsramFree(g_pqProfTable);
+    g_pqProfTable = NULL;
+    return ok ? 0 : -1;
 }
 #endif
 
