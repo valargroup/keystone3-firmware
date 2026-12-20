@@ -97,6 +97,12 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->hw_demo_title != NULL) {
+        last_view = CreateTransactionItemView(container, _("Key switch demo"), data->hw_demo_title, last_view);
+        CreateTransactionItemView(container, _("Check"), data->hw_demo_rows, last_view);
+        return;
+    }
+
     if (data->bonsai_network != NULL) {
         last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
     }

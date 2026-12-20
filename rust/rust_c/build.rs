@@ -71,6 +71,8 @@ fn main() {
         v.push_str("#define FEATURE_ZCASH\n");
         #[cfg(feature = "monero")]
         v.push_str("#define FEATURE_MONERO\n");
+        #[cfg(feature = "hw-demo")]
+        v.push_str("#define FEATURE_ZCASH_HW_DEMO\n");
         v
     });
     assert!(!features.is_empty(), "No build variant enabled");

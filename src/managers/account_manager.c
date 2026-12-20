@@ -1043,6 +1043,13 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
         if (LoadCurrentZcashBonsaiKey(accountIndex, password, cacheKey) != SUCCESS_CODE) {
             printf("zcash bonsai key load failed\r\n");
         }
+#ifdef FEATURE_ZCASH_HW_DEMO
+        // The key switch demo checks and shows its requests from a profile derived here.
+        if (GetAccountSeed(accountIndex, seed, password) == SUCCESS_CODE) {
+            load_zcash_hw_demo_profile(seed, GetCurrentAccountSeedLen());
+        }
+        CLEAR_ARRAY(seed);
+#endif
         ret = SUCCESS_CODE;
     } while (0);
 

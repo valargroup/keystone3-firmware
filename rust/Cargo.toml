@@ -53,6 +53,8 @@ app_wallets = { path = "apps/wallets" }
 app_xrp = { path = "apps/xrp" }
 app_zcash = { path = "apps/zcash", default-features = false}
 app_zcash_bonsai = { path = "apps/zcash_bonsai" }
+# The hardware wallet key switch demo, for simulator builds only.
+hw_demo = { git = "https://github.com/chainapsis/vizor-wallet.git", rev = "e9a35573f91ffcfeef6bd17908e38e060b66805f" }
 app_monero = { path = "apps/monero" }
 app_iota = { path = "apps/iota" }
 app_babylon = { path = "apps/babylon" }
@@ -129,6 +131,8 @@ zeroize = { version = "1.8.2", default-features = false }
 # The Zcash keystone releases know no NU8 consensus branch ID yet. Until one does, take
 # them from a branch that adds it.
 [patch.crates-io]
+# The key switch demo's circuits, as Vizor pins them.
+orchard = { git = "https://github.com/valargroup/orchard.git", rev = "e89951f65f6344557e4f1f81a9e8647735921d82" }
 f4jumble = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 pczt = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 zcash_address = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }

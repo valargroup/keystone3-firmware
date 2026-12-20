@@ -2,6 +2,8 @@ pub mod structs;
 
 #[cfg(feature = "cypherpunk")]
 mod bonsai;
+#[cfg(feature = "hw-demo")]
+mod hw_demo;
 
 use crate::common::{
     errors::RustCError,
@@ -132,6 +134,16 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let ufvk_text = unsafe { recover_c_char(ufvk) };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
+    #[cfg(feature = "hw-demo")]
+    if hw_demo::handles(&data) {
+        return match hw_demo::check(&data) {
+            Ok(()) => {
+                *checked_pczt = ZcashCheckedPczt::new(data).c_ptr();
+                TransactionCheckResult::new().c_ptr()
+            }
+            Err(e) => TransactionCheckResult::from(e).c_ptr(),
+        };
+    }
     if bonsai::handles(&data) {
         return match bonsai::check(&data, seed_fingerprint, account_index, over_usb, short_seed) {
             Ok(()) => {
@@ -214,6 +226,13 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let ufvk_text = unsafe { recover_c_char(ufvk) };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
+    #[cfg(feature = "hw-demo")]
+    if hw_demo::handles(bytes) {
+        return match hw_demo::display(bytes) {
+            Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
+            Err(e) => TransactionParseResult::from(e).c_ptr(),
+        };
+    }
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
         let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
@@ -834,6 +853,10 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     return UREncodeResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
                 }
                 let signed = 'sign: {
+                    #[cfg(feature = "hw-demo")]
+                    if hw_demo::handles(pczt_bytes) {
+                        break 'sign hw_demo::sign(pczt_bytes, seed);
+                    }
                     if bonsai::handles(pczt_bytes) {
                         break 'sign bonsai::sign(
                             pczt_bytes,
