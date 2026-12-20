@@ -61,6 +61,47 @@ impl Bench for BonsaiBlake2 {
     }
 }
 
+/// Bonsai's 128-bit W312 profile (see the `zpq_w312` crate), the one proposed for checking
+/// inside the JoinSplit, with the same message and context as [`BonsaiBlake2`].
+pub(crate) struct BonsaiW312;
+
+impl Bench for BonsaiW312 {
+    type SigningKey = zpq_w312::SigningKey;
+    type VerifyingKey = [u8; zpq_w312::PUBLIC_KEY_BYTES];
+    type Signature = [u8; zpq_w312::SIGNATURE_BYTES];
+
+    fn signature_bytes(&self) -> usize {
+        zpq_w312::SIGNATURE_BYTES
+    }
+
+    fn public_key_bytes(&self) -> usize {
+        zpq_w312::PUBLIC_KEY_BYTES
+    }
+
+    fn keygen(
+        &self,
+        iteration: u32,
+        _now_ns: &mut dyn FnMut() -> u64,
+    ) -> (Self::SigningKey, Self::VerifyingKey) {
+        let mut secret = seed(20, iteration);
+        let pk_seed = seed(21, iteration)[..16]
+            .try_into()
+            .expect("32 seed bytes hold 16");
+        let key = zpq_w312::SigningKey::from_seed(zpq_w312::KeyMode::Regular, &mut secret, pk_seed);
+        let public = key.public_key();
+        (key, public)
+    }
+
+    fn sign(&self, key: Self::SigningKey, _now_ns: &mut dyn FnMut() -> u64) -> Self::Signature {
+        key.sign(&MESSAGE, CONTEXT)
+            .expect("the context is shorter than Bonsai's limit")
+    }
+
+    fn verify(&self, key: &Self::VerifyingKey, signature: &Self::Signature) -> bool {
+        zpq_w312::verify(key, &MESSAGE, CONTEXT, signature)
+    }
+}
+
 #[cfg(feature = "extra-rows")]
 /// ML-DSA-44 (FIPS 204) from a 32-byte seed, signing deterministically.
 pub(crate) struct MlDsa44;

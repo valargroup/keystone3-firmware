@@ -15,6 +15,8 @@ sphincs = { git = "https://github.com/valargroup/sphincs.art", rev = "e40093ceed
 zpq-sha2-160 = { git = "https://github.com/valargroup/bonsai", rev = "db950b52933c726dc52ad6c4ae324eba922e8c7d", default-features = false, features = ["sign", "trace", "sha512-m4-asm"] }
 # Bonsai's BLAKE2 build (ZPQ-BLAKE2-160), the version Zakura and the Keystone wallet sign with.
 zpq-blake2-160 = { version = "=0.4.0", default-features = false, features = ["sign"] }
+# The 128-bit W312 profile, reconstructed in a copy of that crate (see w312/src/lib.rs).
+zpq-w312 = { path = "w312", default-features = false, features = ["sign"] }
 # ML-DSA-44 (FIPS 204) and SLH-DSA-SHA2-128f (FIPS 205), for one-use keys a hardware wallet
 # could sign spends with.
 fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-44"], optional = true }

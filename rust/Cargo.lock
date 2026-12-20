@@ -409,6 +409,7 @@ dependencies = [
  "sphincs",
  "zpq-blake2-160",
  "zpq-sha2-160",
+ "zpq-w312",
 ]
 
 [[package]]
@@ -6513,6 +6514,14 @@ version = "0.1.0"
 source = "git+https://github.com/valargroup/bonsai?rev=db950b52933c726dc52ad6c4ae324eba922e8c7d#db950b52933c726dc52ad6c4ae324eba922e8c7d"
 dependencies = [
  "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
+name = "zpq-w312"
+version = "0.0.0"
+dependencies = [
+ "blake2",
  "zeroize",
 ]
 

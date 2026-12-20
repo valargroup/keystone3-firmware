@@ -98,6 +98,9 @@ pub enum Scheme {
     /// (see the `hinoki_binding` module). Its keygen loads the key, sign proves and verify
     /// checks the proof is the host's.
     HinokiBinding,
+    /// Bonsai's 128-bit W312 profile, proposed for checking inside the JoinSplit (see the
+    /// `spend_keys` module).
+    BonsaiW312,
 }
 
 impl Scheme {
@@ -175,6 +178,8 @@ impl Scheme {
         #[cfg(feature = "extra-rows")]
         Scheme::SlhDsa128f,
         Scheme::HinokiBinding,
+        // After the binding row, so earlier rows keep their indexes in the saved results.
+        Scheme::BonsaiW312,
     ];
 
     /// Stand-in proofs too large for the device's 8 MB of PSRAM, up to the full SoK^sk estimate,
@@ -286,6 +291,7 @@ impl Scheme {
             #[cfg(feature = "extra-rows")]
             Scheme::SlhDsa128f => c"slh-dsa sha2-128f",
             Scheme::HinokiBinding => c"hinoki binding lowmem",
+            Scheme::BonsaiW312 => c"bonsai w312 128-bit",
         }
     }
 
@@ -301,7 +307,8 @@ impl Scheme {
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
             | Scheme::BonsaiBlake2
-            | Scheme::HinokiBinding => None,
+            | Scheme::HinokiBinding
+            | Scheme::BonsaiW312 => None,
             #[cfg(feature = "extra-rows")]
             Scheme::Sok { .. }
             | Scheme::SokExpand { .. }
@@ -321,7 +328,8 @@ impl Scheme {
             Scheme::Lean192 { .. }
             | Scheme::Bonsai { .. }
             | Scheme::BonsaiBlake2
-            | Scheme::HinokiBinding => None,
+            | Scheme::HinokiBinding
+            | Scheme::BonsaiW312 => None,
             #[cfg(feature = "extra-rows")]
             Scheme::Sok { .. }
             | Scheme::SokExpand { .. }
@@ -398,6 +406,7 @@ impl Scheme {
             #[cfg(feature = "extra-rows")]
             Scheme::SlhDsa128f => run.measure(&spend_keys::SlhDsa128f),
             Scheme::HinokiBinding => run.measure(&hinoki_binding::Binding::new()),
+            Scheme::BonsaiW312 => run.measure(&spend_keys::BonsaiW312),
         }
     }
 }

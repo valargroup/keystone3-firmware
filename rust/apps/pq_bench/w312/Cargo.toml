@@ -1,0 +1,16 @@
+[package]
+name = "zpq-w312"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Bench-only copy of zpq-blake2-160 0.4.0 with the parameters of Roman's 128-bit W312 profile, for timing on the device"
+
+[features]
+default = ["std"]
+std = ["sign"]
+sign = ["dep:zeroize", "zeroize/alloc"]
+trace = []
+
+[dependencies]
+blake2 = { version = "0.10.6", default-features = false }
+zeroize = { version = "1.8", default-features = false, optional = true }
