@@ -76,8 +76,46 @@ lv_obj_t * lv_qrcode_create(lv_obj_t * parent, lv_coord_t size, lv_color_t dark_
  * @param data_len length of data in bytes
  * @return LV_RES_OK: if no error; LV_RES_INV: on error
  */
+
+#ifdef COMPILE_SIMULATOR
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+/* Simulator only: mirrors each UR frame the simulator draws into the file named by
+ * KEYSTONE_SIMULATOR_QR_OUT, one per line, so a desktop wallet without a camera can read it.
+ * A single-part UR, or part 1 of a multi-part UR, starts the file again. */
+static void sim_mirror_ur(const void *data, uint32_t len)
+{
+    static uint32_t written = 0;
+    const char *path = getenv("KEYSTONE_SIMULATOR_QR_OUT");
+    const char *text = data;
+    if (path == NULL || path[0] == '\0' || len < 4 || strncasecmp(text, "ur:", 3) != 0) {
+        return;
+    }
+    const char *slash = memchr(text + 3, '/', len - 3);
+    unsigned long seq = 0, total = 0;
+    bool multi = slash != NULL && sscanf(slash + 1, "%lu-%lu/", &seq, &total) == 2;
+    bool restart = !multi || seq == 1;
+    if (!restart && written >= 3000) {
+        return;
+    }
+    FILE *f = fopen(path, restart ? "w" : "a");
+    if (f == NULL) {
+        return;
+    }
+    fwrite(text, 1, strnlen(text, len), f); /* callers count the NUL terminator in len */
+    fputc('\n', f);
+    fclose(f);
+    written = restart ? 1 : written + 1;
+}
+#endif
+
 lv_res_t lv_qrcode_update(lv_obj_t * qrcode, const void * data, uint32_t data_len)
 {
+#ifdef COMPILE_SIMULATOR
+    sim_mirror_ur(data, data_len);
+#endif
     lv_color_t c;
     c.full = 1;
     lv_canvas_fill_bg(qrcode, c, LV_OPA_COVER);

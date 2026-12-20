@@ -489,6 +489,18 @@ static void mouse_handler(SDL_Event * event)
                 left_button_down = true;
                 last_x = event->motion.x / SDL_ZOOM;
                 last_y = event->motion.y / SDL_ZOOM;
+#ifdef __APPLE__
+                /* A click forwarded by Screen Sharing arrives with no motion event, so
+                 * SDL reports the previous pointer position. Ask the OS where the pointer is. */
+                SDL_Window * window = SDL_GetWindowFromID(event->button.windowID);
+                if(window != NULL) {
+                    int gx, gy, wx, wy;
+                    SDL_GetGlobalMouseState(&gx, &gy);
+                    SDL_GetWindowPosition(window, &wx, &wy);
+                    last_x = (gx - wx) / SDL_ZOOM;
+                    last_y = (gy - wy) / SDL_ZOOM;
+                }
+#endif
             }
             break;
         case SDL_MOUSEMOTION:

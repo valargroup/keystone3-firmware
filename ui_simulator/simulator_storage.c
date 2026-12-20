@@ -142,6 +142,10 @@ int32_t StorageGetDataSize(uint32_t addr, uint8_t *buffer, uint32_t size)
         lv_fs_close(&fd);
         return -1;
     }
+    // Writers store `size` and then `size + 1` bytes ending in NUL, so the stored size excludes it.
+    while (readBytes > 0 && tmpBuff[readBytes - 1] == '\0') {
+        readBytes--;
+    }
     *(uint32_t *)buffer = readBytes;
     lv_fs_close(&fd);
 
