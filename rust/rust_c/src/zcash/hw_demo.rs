@@ -126,7 +126,9 @@ mod keystone {
             let mut proved = None;
             let (stack, stack_used) = run_on_stack(
                 &mut || {
-                    proved = Some(app_hw_demo_prover::prove(PLATFORM, sk, extra, trapdoor, message))
+                    proved = Some(app_hw_demo_prover::prove(
+                        PLATFORM, sk, extra, trapdoor, message,
+                    ))
                 },
                 PROVER_STACK_BYTES,
                 true,
