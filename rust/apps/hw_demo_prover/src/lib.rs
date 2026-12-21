@@ -3,8 +3,9 @@
 //! A key switch needs a key switch authorization proof: that the device knows the `sk` behind
 //! the wallet's key commitment. The device makes it itself. It synthesizes the statement's
 //! witness from `sk` with the circuit code a phone runs, then proves it with Hinoki's
-//! low-memory prover from the statement's key on its SD card. `tools/port.py` copies that code
-//! here from halo2 and orchard, since none of it builds without std. The proof is the one
+//! low-memory prover from the statement's key, which the firmware carries. `tools/port.py`
+//! copies that code and the key here from halo2 and orchard, since none of it builds without
+//! std. The proof is the one
 //! orchard's `KeySwitchAuthKey::prove` makes with the same randomness, and a phone verifies it
 //! with orchard.
 
@@ -30,7 +31,7 @@ mod ksa;
 mod schedule;
 
 use alloc::{format, string::String, vec::Vec};
-use core::{cell::Cell, ffi::CStr};
+use core::cell::Cell;
 
 pub use ksa::MESSAGE_BYTES;
 /// The orchard types [`prove`] takes.
@@ -39,16 +40,14 @@ pub use orchard::{
     keys::SpendingKey,
 };
 
-/// The statement's key without its schedule frames, postcard then zstd, on the SD card.
-pub const KEY_FILE: &CStr = c"0:/ksa_key_split.zst";
-/// The key's schedule frames, on the SD card.
-pub const FRAMES_FILE: &CStr = c"0:/ksa_frames.bin";
+/// The statement's key without its schedule frames, postcard then zstd, in flash.
+static KEY_FILE: &[u8] = include_bytes!("ksa/ksa_key_split.zst");
+/// The key's schedule frames, in flash. The prover reads them in place.
+static FRAMES_FILE: &[u8] = include_bytes!("ksa/ksa_frames.bin");
 
 /// What the prover takes from the device around it.
 #[derive(Clone, Copy)]
 pub struct Platform {
-    /// Reads a whole file from the SD card, or `None` when it can't.
-    pub read_file: fn(&CStr) -> Option<Vec<u8>>,
     /// Fills a buffer from the device's random number generator, or returns `false` when it
     /// can't, which fails the proof: it never falls back to a fixed or weaker seed.
     pub fill_random: fn(&mut [u8]) -> bool,
@@ -68,17 +67,6 @@ pub struct Platform {
 }
 
 impl Platform {
-    /// Reads `path` and checks it against `digest`, its BLAKE2b-256 hash pinned in this
-    /// firmware, before anything parses it.
-    fn read_pinned(&self, path: &CStr, digest: &[u8; 32], what: &str) -> Result<Vec<u8>, String> {
-        let file = (self.read_file)(path).ok_or_else(|| format!("the {what} is not on the card"))?;
-        let hash = blake2b_simd::Params::new().hash_length(32).hash(&file);
-        if hash.as_bytes() != digest {
-            return Err(format!("the {what} on the card is not the one this firmware pins"));
-        }
-        Ok(file)
-    }
-
     fn largest_free_block(&self) -> usize {
         (self.largest_free_block)()
     }
@@ -110,9 +98,7 @@ pub struct Proved {
 /// commitment under `trapdoor`, signing `message`: orchard's `KeySwitchAuthKey::prove`. The
 /// proof's seeds come from `platform`'s random number generator.
 ///
-/// It reads the key and its schedule frames from the card through `platform`, and checks
-/// both against the digests this firmware pins. One proof runs at a time, on one task: the
-/// prover's hooks keep their state in statics.
+/// One proof runs at a time, on one task: the prover's hooks keep their state in statics.
 pub fn prove(
     platform: Platform,
     sk: &SpendingKey,
@@ -139,10 +125,8 @@ fn prove_running(
     let kb = |bytes: usize| bytes >> 10;
     let (heap_start, _) = (platform.heap)(true);
     let start = (platform.now_ms)();
-    let frames = platform.read_pinned(FRAMES_FILE, &ksa::FRAMES_FILE_DIGEST, "schedule frames file")?;
-    schedule::load(frames).ok_or("the schedule frames file is malformed")?;
-    let key = platform.read_pinned(KEY_FILE, &ksa::KEY_FILE_DIGEST, "key file")?;
-    let key = ksa::Key::decode(&key)?;
+    schedule::load(FRAMES_FILE).ok_or("the schedule frames file is malformed")?;
+    let key = ksa::Key::decode(KEY_FILE)?;
     let loaded = (platform.now_ms)();
     let (heap_loaded, load_peak) = (platform.heap)(true);
 
@@ -190,12 +174,6 @@ mod tests {
         std::env::var_os("HW_DEMO_KSA_EXPORT").map(PathBuf::from)
     }
 
-    /// The card, as the export directory.
-    fn read_file(path: &CStr) -> Option<Vec<u8>> {
-        let name = path.to_str().ok()?.strip_prefix("0:/")?;
-        std::fs::read(export_dir()?.join(name)).ok()
-    }
-
     fn now_ms() -> u64 {
         static START: OnceLock<Instant> = OnceLock::new();
         START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -233,7 +211,6 @@ mod tests {
         let extra = KeyCommitmentExtra::from_bytes(extra);
         let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
         let platform = Platform {
-            read_file,
             fill_random,
             largest_free_block: || 0,
             heap: |_| (0, 0),
@@ -245,8 +222,8 @@ mod tests {
         };
 
         RUNNING.0.set(Some(platform));
-        schedule::load(read_file(FRAMES_FILE).expect("the frames")).expect("the frames load");
-        let key = ksa::Key::decode(&read_file(KEY_FILE).expect("the key")).expect("the key decodes");
+        schedule::load(FRAMES_FILE).expect("the frames load");
+        let key = ksa::Key::decode(KEY_FILE).expect("the key decodes");
         let witness = ksa::Witness::synthesize(&key, &sk, &extra, &trapdoor, &message)
             .expect("synthesis");
         let reprs = |column: &Vec<pasta_curves::Fp>| -> Vec<[u8; 32]> {

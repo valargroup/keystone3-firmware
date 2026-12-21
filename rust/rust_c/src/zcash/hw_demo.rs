@@ -88,7 +88,6 @@ mod keystone {
             on_chip: bool,
             stack_used: *mut u32,
         ) -> i32;
-        fn HwDemoReadFile(path: *const c_char, buf: *mut u8, len: u32) -> i32;
         fn HwDemoLargestFreeBlock() -> usize;
         fn HwDemoHeap(reset_peak: bool, peak: *mut usize) -> usize;
         fn HwDemoNowMs() -> u32;
@@ -102,7 +101,6 @@ mod keystone {
     const SYNTHESIS_STACK_BYTES: u32 = 256 << 10;
 
     const PLATFORM: Platform = Platform {
-        read_file,
         fill_random,
         largest_free_block,
         heap,
@@ -190,16 +188,6 @@ mod keystone {
         // scheduler lock.
         let in_use = unsafe { HwDemoHeap(reset_peak, &mut peak) };
         (in_use, peak)
-    }
-
-    /// Reads a whole file from the SD card.
-    fn read_file(path: &CStr) -> Option<Vec<u8>> {
-        // SAFETY: a null buffer only asks for the size.
-        let size = unsafe { HwDemoReadFile(path.as_ptr(), core::ptr::null_mut(), 0) };
-        let len = u32::try_from(size).ok()?;
-        let mut file = vec![0; len as usize];
-        // SAFETY: `file` holds `len` bytes.
-        (unsafe { HwDemoReadFile(path.as_ptr(), file.as_mut_ptr(), len) } == size).then_some(file)
     }
 
     /// The largest block the Rust heap can allocate now.

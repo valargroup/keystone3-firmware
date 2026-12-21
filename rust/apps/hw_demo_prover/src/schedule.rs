@@ -6,7 +6,7 @@ use core::cell::RefCell;
 
 /// The frames file, where its frames start and where each frame ends.
 struct Frames {
-    file: Vec<u8>,
+    file: &'static [u8],
     start: usize,
     ends: Vec<usize>,
 }
@@ -38,8 +38,8 @@ fn frame_ends(file: &[u8]) -> Option<(Vec<usize>, usize)> {
 }
 
 /// Holds the frames in `file`. `None` when the file is malformed.
-pub(crate) fn load(file: Vec<u8>) -> Option<()> {
-    let (ends, start) = frame_ends(&file)?;
+pub(crate) fn load(file: &'static [u8]) -> Option<()> {
+    let (ends, start) = frame_ends(file)?;
     *SCHEDULE.0.borrow_mut() = Some(Frames { file, start, ends });
     Some(())
 }

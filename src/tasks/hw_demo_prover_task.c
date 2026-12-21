@@ -9,7 +9,6 @@
 #include <stdint.h>
 #include "FreeRTOS.h"
 #include "cmsis_os.h"
-#include "ff.h"
 #include "log.h"
 #include "psram_heap_4.h"
 #include "task.h"
@@ -81,27 +80,6 @@ int32_t HwDemoRunOnStack(HwDemoJob_t job, void *ctx, uint32_t stackBytes, bool o
         vPortFree(task);
     }
     return result;
-}
-
-/// Reads the file at path into buf, which must hold exactly its size, or only returns its size
-/// when buf is NULL. Returns the size, or -1 when the file can't be read.
-int32_t HwDemoReadFile(const char *path, uint8_t *buf, uint32_t len)
-{
-    FIL fp;
-    if (f_open(&fp, path, FA_OPEN_EXISTING | FA_READ) != FR_OK) {
-        return -1;
-    }
-    FSIZE_t size = f_size(&fp);
-    UINT got = 0;
-    FRESULT res = FR_OK;
-    if (buf != NULL) {
-        res = len == size ? f_read(&fp, buf, len, &got) : FR_INVALID_PARAMETER;
-    }
-    f_close(&fp);
-    if (res != FR_OK || size > INT32_MAX || (buf != NULL && got != len)) {
-        return -1;
-    }
-    return (int32_t)size;
 }
 
 /// The largest block the Rust heap, which is PSRAM in cypherpunk builds, can allocate now.

@@ -17,8 +17,6 @@ pasta_curves = { version = "0.6.4", default-features = false, features = ["alloc
 # The low-memory Hinoki prover (src/hinoki_prover): its hash, its key format and the zstd
 # frames its binary circuit schedule is stored in.
 blake3 = { version = "1.8", default-features = false }
-# The digests of the key and frames files, which the firmware pins.
-blake2b_simd = { version = "1", default-features = false }
 hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 ruzstd = { version = "0.8", default-features = false }

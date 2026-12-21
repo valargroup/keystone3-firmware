@@ -27,7 +27,6 @@ mod pinned;
 mod prf_expand;
 
 use self::pinned::{spend_auth_generator, KEY_DIGEST, TRANSCRIPT_DOMAIN};
-pub(crate) use self::pinned::{FRAMES_FILE_DIGEST, KEY_FILE_DIGEST};
 
 type Fp = pallas::Base;
 type Scalar = pallas::Scalar;
@@ -46,7 +45,7 @@ pub const MESSAGE_BYTES: usize = 32;
 pub struct Key(DeviceKey);
 
 impl Key {
-    /// Decodes the key from `zstd`, the card's key file, and checks that it is the statement's.
+    /// Decodes the key from `zstd`, the key file, and checks that it is the statement's.
     pub fn decode(zstd: &[u8]) -> Result<Self, String> {
         let mut decoder = ruzstd::decoding::FrameDecoder::new();
         decoder
@@ -63,7 +62,7 @@ impl Key {
         drop(decoder);
         let key = DeviceKey::from_bytes(&raw, TRANSCRIPT_DOMAIN).ok_or("the key does not decode")?;
         if key.key_digest() != KEY_DIGEST {
-            return Err("the key on the card is not the key switch authorization key".into());
+            return Err("the key file is not the key switch authorization key".into());
         }
         Ok(Self(key))
     }
