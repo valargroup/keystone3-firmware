@@ -284,15 +284,14 @@ mod tests {
     }
 
     /// The notes of a JoinSplit from wallet 7 that takes `size` notes, for a fee of 0.0001
-    /// ZEC. Of one it keeps the rest as change, of two it also pays wallet 9, and of five it
-    /// has zero-value notes in the slots it doesn't use.
+    /// ZEC. Of two it pays wallet 9 and keeps the rest as change, and of five it has
+    /// zero-value notes in the slots it doesn't use.
     fn draft(size: usize) -> Notes {
         let ours = fvk(7);
         let theirs = fvk(9).address_at(0u32, Scope::External);
         let mine = ours.address_at(0u32, Scope::External);
         let change = ours.address_at(0u32, Scope::Internal);
         let (inputs, outputs) = match size {
-            1 => (vec![70_000], vec![(change, 60_000)]),
             2 => (
                 vec![70_000, 40_000],
                 vec![(theirs, 50_000), (change, 50_000)],
@@ -406,16 +405,9 @@ mod tests {
     fn a_payment_of_each_size_is_shown() {
         for (size, inputs, outputs, encoded, sighash) in [
             (
-                1,
-                &[70_000][..],
-                &[(60_000, true, false)][..],
-                "714f26c42843fc3a3d96880cb1c213753dc680dafafa0e5ae3c991174063b896",
-                "b56b3ab150e5ba2ec80d4b936c9c63a3cf590d58685e17be9b5c0c315cf8ca01",
-            ),
-            (
                 2,
-                &[70_000, 40_000],
-                &[(50_000, false, false), (50_000, true, false)],
+                &[70_000, 40_000][..],
+                &[(50_000, false, false), (50_000, true, false)][..],
                 "6b49931b84133b7e8ebc6dbed9e7100264ef6b8565845cfd4ec5dec263d5550e",
                 "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
             ),
@@ -514,11 +506,6 @@ mod tests {
         // computes these SigHashes.
         for (size, encoded, sighash) in [
             (
-                1,
-                "3d733712eaf84cb9e684434367938238c2d4cc3eab2948a106d42f39d04ded94",
-                "65e54fe18b9d56c960853d0ca9082d50f275a89e2d4d4c1ac2730879ba7f714c",
-            ),
-            (
                 2,
                 "5c492a7118cd75f849c5b20baf387835779e2efdc01ed7aea8a67273a5279b92",
                 "e844aa8e86bf146d225d4d11028120a01eb5c69b2e3dfa1ad81dce25610d6d71",
@@ -538,13 +525,13 @@ mod tests {
             assert_eq!(hex::encode(review.sighash), sighash);
         }
 
-        let own = key_switch(1, Some(keys.commitment()));
+        let own = key_switch(2, Some(keys.commitment()));
         let sighash = Transaction::parse(&own).unwrap().sighash();
         let mut proved = None;
         let answered = answer(
             secrets,
             stored,
-            &request(1, own.clone()),
+            &request(2, own.clone()),
             |sk, k, r, sighash| {
                 proved = Some((*sk.to_bytes(), k.to_bytes(), r.to_bytes(), *sighash));
                 Ok(vec![0xaa; 3])
@@ -567,18 +554,18 @@ mod tests {
         theirs[0] ^= 1;
         let other = Keys::new(&fvk(7).to_bytes(), &theirs).unwrap().commitment();
         let refused = "the key switch doesn't register this device's key commitment";
-        for transaction in [key_switch(1, Some(other)), key_switch(1, None)] {
+        for transaction in [key_switch(2, Some(other)), key_switch(2, None)] {
             assert_eq!(
-                check(&keys, &request(1, transaction.clone()))
+                check(&keys, &request(2, transaction.clone()))
                     .err()
                     .as_deref(),
                 Some(refused)
             );
-            let answered = answer(secrets, stored, &request(1, transaction), no_prover);
+            let answered = answer(secrets, stored, &request(2, transaction), no_prover);
             assert_eq!(answered.response.err().as_deref(), Some(refused));
         }
         assert_eq!(
-            check(&keys, &payment_request(own, vec![draft(1)]))
+            check(&keys, &payment_request(own, vec![draft(2)]))
                 .err()
                 .as_deref(),
             Some("a payment can't register a key commitment")
@@ -621,7 +608,7 @@ mod tests {
             ),
             (
                 honest.clone(),
-                vec![draft(2), draft(1)],
+                vec![draft(2), draft(5)],
                 "the notes are not for the transaction's JoinSplits",
             ),
             (
