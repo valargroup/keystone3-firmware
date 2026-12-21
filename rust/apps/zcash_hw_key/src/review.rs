@@ -11,7 +11,7 @@ use orchard::{
         BONSAI_V2,
     },
     keys::{FullViewingKey, Scope, SpendingKey},
-    Address,
+    Address, Note,
 };
 use zcash_address::unified::{self, Encoding};
 use zcash_protocol::consensus::NetworkType;
@@ -61,7 +61,7 @@ pub enum Checked {
 
 /// A transaction as the device shows it before it answers.
 pub struct Review {
-    /// The value of each note it spends, all the wallet's.
+    /// The value of each note it spends, all the wallet's, but the zero-value ones.
     pub inputs: Vec<u64>,
     /// Each output with value.
     pub outputs: Vec<ReviewedOutput>,
@@ -179,15 +179,13 @@ fn review(
     if notes.len() != transaction.joinsplits.len() {
         return Err("the notes are not for the transaction's JoinSplits".into());
     }
-    let mut nullifiers = Vec::with_capacity(2 * notes.len());
-    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        // The anchor proves the inputs are in the tree, which the JoinSplit proof checks.
         let witness = JoinSplitWitness::new(
             keys.fvk.clone(),
             transaction.anchor,
-            notes.inputs.map(|note| (note, TreePath::dummy())),
-            notes.outputs,
+            spent(&notes.inputs),
+            notes.outputs.clone(),
         )?;
         let public = witness.public()?;
         let made = witness.output_notes();
@@ -200,7 +198,9 @@ fn review(
             }
             nullifiers.push(nullifier);
         }
-        inputs.extend(notes.inputs.iter().map(|note| note.value().inner()));
+        // Zero-value notes only fill the slots that a JoinSplit's size leaves over.
+        let values = notes.inputs.iter().map(|note| note.value().inner());
+        inputs.extend(values.filter(|value| *value != 0));
         for note in made.iter().filter(|note| note.value().inner() != 0) {
             let scope = keys.fvk.scope_for_address(&note.recipient());
             outputs.push(ReviewedOutput {
@@ -228,6 +228,14 @@ fn review(
     })
 }
 
+/// `notes` as a JoinSplit's inputs, without their tree paths, which only its proof checks.
+fn spent(notes: &[Note]) -> Vec<(Note, TreePath)> {
+    notes
+        .iter()
+        .map(|note| (*note, TreePath::dummy()))
+        .collect()
+}
+
 /// A recipient as a Mainnet unified address with its one shielded receiver.
 fn address(address: &Address) -> String {
     unified::Address::try_from_items(
@@ -247,10 +255,9 @@ mod tests {
     use super::*;
     use crate::{wire::tests::encode, Record};
     use orchard::{
-        keys::Scope,
         note::{RandomSeed, Rho},
         value::NoteValue,
-        Note, NoteVersion,
+        NoteVersion,
     };
     use std::sync::OnceLock;
 
@@ -276,16 +283,40 @@ mod tests {
         .unwrap()
     }
 
-    /// The notes of one JoinSplit from wallet 7 that spends 0.0007 and 0.0004 ZEC, sends
-    /// 0.0005 ZEC to wallet 9, and keeps 0.0005 ZEC as change, for a fee of 0.0001 ZEC.
-    fn draft(salt: u8) -> Notes {
+    /// The notes of a JoinSplit from wallet 7 that takes `size` notes, for a fee of 0.0001
+    /// ZEC. Of one it keeps the rest as change, of two it also pays wallet 9, and of five it
+    /// has zero-value notes in the slots it doesn't use.
+    fn draft(size: usize) -> Notes {
         let ours = fvk(7);
+        let theirs = fvk(9).address_at(0u32, Scope::External);
+        let mine = ours.address_at(0u32, Scope::External);
+        let change = ours.address_at(0u32, Scope::Internal);
+        let (inputs, outputs) = match size {
+            1 => (vec![70_000], vec![(change, 60_000)]),
+            2 => (
+                vec![70_000, 40_000],
+                vec![(theirs, 50_000), (change, 50_000)],
+            ),
+            _ => (
+                vec![70_000, 40_000, 0, 0, 0],
+                vec![
+                    (theirs, 50_000),
+                    (theirs, 10_000),
+                    (mine, 20_000),
+                    (change, 20_000),
+                    (theirs, 0),
+                ],
+            ),
+        };
         Notes {
-            inputs: [note(&ours, 70_000, salt), note(&ours, 40_000, salt + 1)],
-            outputs: [
-                (fvk(9).address_at(0u32, Scope::External), 50_000, [3; 32]),
-                (ours.address_at(0u32, Scope::Internal), 50_000, [4; 32]),
-            ],
+            inputs: (1..)
+                .zip(inputs)
+                .map(|(salt, value)| note(&ours, value, salt))
+                .collect(),
+            outputs: (3..)
+                .zip(outputs)
+                .map(|(salt, (address, value))| (address, value, [salt; 32]))
+                .collect(),
         }
     }
 
@@ -299,8 +330,8 @@ mod tests {
                 let witness = JoinSplitWitness::new(
                     fvk(7),
                     [1; 32],
-                    notes.inputs.map(|note| (note, TreePath::dummy())),
-                    notes.outputs,
+                    spent(&notes.inputs),
+                    notes.outputs.clone(),
                 )
                 .unwrap();
                 JoinSplit::new(&witness.public().unwrap(), &witness.output_notes())
@@ -350,9 +381,15 @@ mod tests {
         unreachable!("only a key switch proves")
     }
 
+    /// BLAKE2b-256 of `bytes`, as hex.
+    fn digest(bytes: &[u8]) -> String {
+        let digest = blake2b_simd::Params::new().hash_length(32).hash(bytes);
+        hex::encode(digest.as_bytes())
+    }
+
     /// Splits a response into its type and its length-prefixed fields.
     fn fields(response: &[u8]) -> (u8, Vec<&[u8]>) {
-        assert_eq!(&response[..5], b"HWKS\x03");
+        assert_eq!(&response[..5], b"HWKS\x04");
         let (mut rest, mut fields) = (&response[6..], Vec::new());
         while !rest.is_empty() {
             let len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
@@ -362,38 +399,64 @@ mod tests {
         (response[5], fields)
     }
 
-    /// The device shows what the payment spends, sends and keeps and its fee, and signs the
-    /// SigHash it computed with its stored key.
+    /// The device reads each size of JoinSplit as the Vizor key switch demo's wallet encodes
+    /// it, computes the demo's SigHash, and shows what it spends, sends and keeps and the fee,
+    /// without the zero-value notes.
     #[test]
-    fn a_payment_is_shown_and_signed() {
-        let transaction = unsigned(&[draft(1)]).encode();
-        // The Vizor key switch demo's wallet encodes the same payment to these bytes.
-        let digest = blake2b_simd::Params::new()
-            .hash_length(32)
-            .hash(&transaction);
-        assert_eq!(
-            hex::encode(digest.as_bytes()),
-            "0335598f57d02f90b32b85f28888ab88e0400abcb4472cdd5734c8b0155c55bf"
-        );
-        let request = payment_request(transaction, vec![draft(1)]);
-        let Ok(Checked::Payment(review)) = check(&unlocked(), &request) else {
-            panic!("not a payment");
-        };
-        assert_eq!(review.inputs, [70_000, 40_000]);
-        let outputs: Vec<_> = review
-            .outputs
-            .iter()
-            .map(|output| (output.value, output.change, output.mine))
-            .collect();
-        assert_eq!(outputs, [(50_000, false, false), (50_000, true, false)]);
-        assert!(review.outputs[0].address.starts_with("u1"));
-        assert_eq!(review.fee, 10_000);
-        // The Vizor key switch demo's wallet and node compute this for the same payment.
-        assert_eq!(
-            hex::encode(review.sighash),
-            "a989c6ac5038cd3735697311994c34cc8bf81fa3f14f60b4e4d4c6823526a473"
-        );
+    fn a_payment_of_each_size_is_shown() {
+        for (size, inputs, outputs, encoded, sighash) in [
+            (
+                1,
+                &[70_000][..],
+                &[(60_000, true, false)][..],
+                "714f26c42843fc3a3d96880cb1c213753dc680dafafa0e5ae3c991174063b896",
+                "b56b3ab150e5ba2ec80d4b936c9c63a3cf590d58685e17be9b5c0c315cf8ca01",
+            ),
+            (
+                2,
+                &[70_000, 40_000],
+                &[(50_000, false, false), (50_000, true, false)],
+                "6b49931b84133b7e8ebc6dbed9e7100264ef6b8565845cfd4ec5dec263d5550e",
+                "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
+            ),
+            (
+                5,
+                &[70_000, 40_000],
+                &[
+                    (50_000, false, false),
+                    (10_000, false, false),
+                    (20_000, false, true),
+                    (20_000, true, false),
+                ],
+                "2ac9484c4cd6b5a92d329ad7f593951796c58f1d8b8c8a12f39b4fd1ce62a13f",
+                "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
+            ),
+        ] {
+            let request = payment_request(unsigned(&[draft(size)]).encode(), vec![draft(size)]);
+            // The demo's wallet encodes the same request to these bytes.
+            assert_eq!(digest(&request), encoded);
+            let Ok(Checked::Payment(review)) = check(&unlocked(), &request) else {
+                panic!("not a payment");
+            };
+            assert_eq!(review.inputs, inputs);
+            let shown: Vec<_> = review
+                .outputs
+                .iter()
+                .map(|output| (output.value, output.change, output.mine))
+                .collect();
+            assert_eq!(shown, outputs);
+            assert!(review.outputs[0].address.starts_with("u1"));
+            assert_eq!(review.fee, 10_000);
+            assert_eq!(hex::encode(review.sighash), sighash);
+        }
+    }
 
+    /// The device signs the SigHash it computed with its stored key.
+    #[test]
+    fn a_payment_is_signed() {
+        let transaction = unsigned(&[draft(2)]);
+        let sighash = transaction.sighash();
+        let request = payment_request(transaction.encode(), vec![draft(2)]);
         let (secrets, record, stored) = device();
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
@@ -404,7 +467,7 @@ mod tests {
         assert_eq!(fields[1].len(), 9_134);
         assert!(bonsai::v2::verify(
             record.public_key(),
-            &review.sighash,
+            &sighash,
             BONSAI_V2.context,
             fields[1].try_into().unwrap()
         ));
@@ -436,39 +499,52 @@ mod tests {
     fn a_key_switch_registers_only_this_devices_commitment() {
         let (secrets, record, stored) = device();
         let keys = unlocked();
-        let key_switch = |commitment| {
-            let mut transaction = unsigned(&[draft(1)]);
+        let key_switch = |size, commitment| {
+            let mut transaction = unsigned(&[draft(size)]);
             transaction.commitment = commitment;
             transaction.encode()
         };
-        let own = key_switch(Some(keys.commitment()));
-        // The Vizor key switch demo's wallet encodes the same key switch to these bytes.
-        let digest = blake2b_simd::Params::new().hash_length(32).hash(&own);
-        assert_eq!(
-            hex::encode(digest.as_bytes()),
-            "8d5bdd0be1047d5275dcbbdc70be2de71f234b24340112fcd3fd56b3f8bda497"
-        );
-        let request = |transaction| {
+        let request = |size, transaction| {
             encode(&Request::KeySwitch {
                 transaction,
-                notes: vec![draft(1)],
+                notes: vec![draft(size)],
             })
         };
-        let Ok(Checked::KeySwitch(review)) = check(&keys, &request(own.clone())) else {
-            panic!("not a key switch");
-        };
-        assert_eq!(review.fee, 10_000);
-        // The demo computes this for the same transaction and C.
-        assert_eq!(
-            hex::encode(review.sighash),
-            "db1669f125f32e8afad366c07ae2dc3fd1b7aec413aa797bfc9dcfc4d13375e7"
-        );
+        // The Vizor key switch demo's wallet encodes the same key switches to these bytes and
+        // computes these SigHashes.
+        for (size, encoded, sighash) in [
+            (
+                1,
+                "3d733712eaf84cb9e684434367938238c2d4cc3eab2948a106d42f39d04ded94",
+                "65e54fe18b9d56c960853d0ca9082d50f275a89e2d4d4c1ac2730879ba7f714c",
+            ),
+            (
+                2,
+                "5c492a7118cd75f849c5b20baf387835779e2efdc01ed7aea8a67273a5279b92",
+                "e844aa8e86bf146d225d4d11028120a01eb5c69b2e3dfa1ad81dce25610d6d71",
+            ),
+            (
+                5,
+                "584b37ce1abab382848a92d93d44d49d78d6960842039075e0f8e3dc606e54cc",
+                "3580065d040810323c1bf16c645aadb3d6a30a82e412f97a4e0dd4c635cdc156",
+            ),
+        ] {
+            let request = request(size, key_switch(size, Some(keys.commitment())));
+            assert_eq!(digest(&request), encoded);
+            let Ok(Checked::KeySwitch(review)) = check(&keys, &request) else {
+                panic!("not a key switch");
+            };
+            assert_eq!(review.fee, 10_000);
+            assert_eq!(hex::encode(review.sighash), sighash);
+        }
 
+        let own = key_switch(1, Some(keys.commitment()));
+        let sighash = Transaction::parse(&own).unwrap().sighash();
         let mut proved = None;
         let answered = answer(
             secrets,
             stored,
-            &request(own.clone()),
+            &request(1, own.clone()),
             |sk, k, r, sighash| {
                 proved = Some((*sk.to_bytes(), k.to_bytes(), r.to_bytes(), *sighash));
                 Ok(vec![0xaa; 3])
@@ -480,7 +556,7 @@ mod tests {
                 *secrets.spending_key().to_bytes(),
                 record.key_digest().to_bytes(),
                 record.pairing(secrets)[32..].try_into().unwrap(),
-                review.sighash,
+                sighash,
             ))
         );
         let response = answered.response.unwrap();
@@ -491,12 +567,14 @@ mod tests {
         theirs[0] ^= 1;
         let other = Keys::new(&fvk(7).to_bytes(), &theirs).unwrap().commitment();
         let refused = "the key switch doesn't register this device's key commitment";
-        for transaction in [key_switch(Some(other)), key_switch(None)] {
+        for transaction in [key_switch(1, Some(other)), key_switch(1, None)] {
             assert_eq!(
-                check(&keys, &request(transaction.clone())).err().as_deref(),
+                check(&keys, &request(1, transaction.clone()))
+                    .err()
+                    .as_deref(),
                 Some(refused)
             );
-            let answered = answer(secrets, stored, &request(transaction), no_prover);
+            let answered = answer(secrets, stored, &request(1, transaction), no_prover);
             assert_eq!(answered.response.err().as_deref(), Some(refused));
         }
         assert_eq!(
@@ -510,15 +588,19 @@ mod tests {
     /// The device refuses a payment it can't account for, so it signs nothing for it.
     #[test]
     fn refuses_payments_it_cannot_account_for() {
-        let honest = unsigned(&[draft(1)]).encode();
-        let mut theirs = draft(1);
+        let honest = unsigned(&[draft(2)]).encode();
+        let mut theirs = draft(2);
         theirs.inputs[1] = note(&fvk(9), 40_000, 2);
-        let mut other_value = draft(1);
+        let mut other_value = draft(2);
         other_value.outputs[0].1 = 40_000;
-        let mut adds_value = draft(1);
+        let mut adds_value = draft(2);
         adds_value.outputs[0].1 = 70_000;
-        let mut other_fee = unsigned(&[draft(1)]);
+        let mut other_fee = unsigned(&[draft(2)]);
         other_fee.fee = 5_000;
+        let mut odd_transaction = unsigned(&[draft(2)]);
+        odd_transaction.joinsplits[0].nullifiers.push([2; 32]);
+        let mut odd_notes = draft(2);
+        odd_notes.inputs.push(note(&fvk(7), 0, 3));
         let mut trailing = honest.clone();
         trailing.push(0);
         // The flags byte ends the effecting data, before the authorizing data's 36 bytes.
@@ -539,12 +621,12 @@ mod tests {
             ),
             (
                 honest.clone(),
-                vec![draft(1), draft(3)],
+                vec![draft(2), draft(1)],
                 "the notes are not for the transaction's JoinSplits",
             ),
             (
-                unsigned(&[draft(1), draft(1)]).encode(),
-                vec![draft(1), draft(1)],
+                unsigned(&[draft(2), draft(2)]).encode(),
+                vec![draft(2), draft(2)],
                 "the transaction spends a note twice",
             ),
             (
@@ -554,17 +636,27 @@ mod tests {
             ),
             (
                 other_fee.encode(),
-                vec![draft(1)],
+                vec![draft(2)],
                 "the fee isn't what the JoinSplits release",
             ),
             (
+                odd_transaction.encode(),
+                vec![draft(2)],
+                "no JoinSplit takes 3 notes",
+            ),
+            (
+                honest.clone(),
+                vec![odd_notes],
+                "no JoinSplit takes 3 notes",
+            ),
+            (
                 trailing,
-                vec![draft(1)],
+                vec![draft(2)],
                 "the transaction isn't in its one encoding",
             ),
             (
                 software,
-                vec![draft(1)],
+                vec![draft(2)],
                 "not a hardware wallet transaction",
             ),
         ] {

@@ -22,6 +22,14 @@ pub struct Secrets {
     sk: SpendingKey,
 }
 
+impl Drop for Secrets {
+    /// Wipes the spending key, which orchard's type doesn't do itself.
+    fn drop(&mut self) {
+        // SAFETY: the key is 32 plain bytes, which nothing reads after this.
+        unsafe { zeroize::zeroize_flat_type(&mut self.sk) }
+    }
+}
+
 impl Secrets {
     /// Derives the spending key of account 0 from `seed`, a ZIP 32 seed of 32 to 252 bytes.
     pub fn from_seed(seed: &[u8]) -> Result<Self, String> {

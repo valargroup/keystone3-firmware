@@ -1,0 +1,19 @@
+[package]
+name = "app_zcash_hw_key_prover_host_test"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Checks the device's key switch proof with the phone's verifier."
+
+# A workspace of its own. orchard's verifier takes a proptest before 1.7 and librustzcash's
+# test helpers one from 1.12, so one lockfile can't hold both.
+[workspace]
+
+[dependencies]
+app_zcash_hw_key_prover = { path = ".." }
+getrandom = "0.3"
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.2", features = ["recovery-circuit"] }
+
+# The source `rust/Cargo.toml` takes orchard from.
+[patch.crates-io]
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "d9e9064f5bdb26ac5f6a6b0518933139637bc89b" }

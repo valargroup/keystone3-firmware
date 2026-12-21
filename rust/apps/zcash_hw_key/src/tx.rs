@@ -15,7 +15,7 @@ use orchard::{
 };
 use zcash_note_encryption::Domain;
 
-use crate::wire::Reader;
+use crate::wire::{joinsplit_size, Reader};
 
 /// The consensus branch id the demo chain runs. No network upgrade carries the JoinSplit
 /// yet, so none has a branch id for it.
@@ -61,7 +61,7 @@ impl Output {
         Self {
             cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
             epk: IronwoodDomain::epk_bytes(encryption.epk()).0,
-            enc: encryption.encrypt_note_plaintext().0.to_vec(),
+            enc: encryption.encrypt_note_plaintext().to_vec(),
         }
     }
 }
@@ -70,19 +70,19 @@ impl Output {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct JoinSplit {
     /// The nullifier of each input. Output `i` takes nullifier `i` as its `rho`.
-    pub(crate) nullifiers: [[u8; 32]; 2],
+    pub(crate) nullifiers: Vec<[u8; 32]>,
     /// Inputs minus outputs, in zatoshis.
     pub(crate) value_balance: i64,
-    outputs: [Output; 2],
+    outputs: Vec<Output>,
 }
 
 impl JoinSplit {
     /// The effects of a JoinSplit with these public inputs that makes `notes`.
-    pub(crate) fn new(public: &JoinSplitPublic, notes: &[Note; 2]) -> Self {
+    pub(crate) fn new(public: &JoinSplitPublic, notes: &[Note]) -> Self {
         Self {
-            nullifiers: public.nullifiers,
+            nullifiers: public.nullifiers.clone(),
             value_balance: public.value_balance,
-            outputs: notes.each_ref().map(Output::encrypt),
+            outputs: notes.iter().map(Output::encrypt).collect(),
         }
     }
 }
@@ -140,10 +140,15 @@ impl Transaction {
         let anchor = Reader::over(bundle()?).array()?;
         let joinsplits = (0..effecting.compact_size()?)
             .map(|_| {
+                let size = joinsplit_size(effecting.compact_size()?)?;
                 Ok(JoinSplit {
-                    nullifiers: [effecting.array()?, effecting.array()?],
+                    nullifiers: (0..size)
+                        .map(|_| effecting.array())
+                        .collect::<Result<_, _>>()?,
                     value_balance: i64::from_le_bytes(effecting.array()?),
-                    outputs: [effecting.output()?, effecting.output()?],
+                    outputs: (0..size)
+                        .map(|_| effecting.transaction_output())
+                        .collect::<Result<_, _>>()?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -205,6 +210,7 @@ impl Transaction {
     fn effecting_data(&self) -> Vec<u8> {
         let mut out = compact_size(self.joinsplits.len() as u64);
         for joinsplit in &self.joinsplits {
+            out.extend(compact_size(joinsplit.nullifiers.len() as u64));
             out.extend(joinsplit.nullifiers.as_flattened());
             out.extend(joinsplit.value_balance.to_le_bytes());
             for output in &joinsplit.outputs {
@@ -297,6 +303,7 @@ impl Transaction {
             for nullifier in &joinsplit.nullifiers {
                 compact.extend(nullifier);
             }
+            rest.extend(compact_size(joinsplit.nullifiers.len() as u64));
             rest.extend(joinsplit.value_balance.to_le_bytes());
             for output in &joinsplit.outputs {
                 compact.extend(output.cmx);
@@ -320,7 +327,7 @@ impl Transaction {
 
 impl Reader<'_> {
     /// The next output: its commitment, ephemeral key and 580-byte ciphertext.
-    fn output(&mut self) -> Result<Output, String> {
+    fn transaction_output(&mut self) -> Result<Output, String> {
         Ok(Output {
             cmx: self.array()?,
             epk: self.array()?,
