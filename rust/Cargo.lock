@@ -330,7 +330,6 @@ dependencies = [
 name = "app_hw_demo_prover"
 version = "0.0.0"
 dependencies = [
- "blake2b_simd",
  "blake3",
  "ff 0.14.0",
  "getrandom 0.3.3",
