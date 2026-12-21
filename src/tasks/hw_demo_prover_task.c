@@ -12,6 +12,7 @@
 #include "ff.h"
 #include "log.h"
 #include "psram_heap_4.h"
+#include "task.h"
 
 typedef void (*HwDemoJob_t)(void *ctx);
 
