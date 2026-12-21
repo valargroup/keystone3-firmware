@@ -1,0 +1,16 @@
+[package]
+name = "app_zcash_hw_key"
+version = "0.1.0"
+edition = "2021"
+description = "The Keystone side of the hardware wallet key switch: its W375 Bonsai key and the record that stores its public part."
+
+[dependencies]
+# The key commitment, its trapdoor and the Bonsai key's derivation from `sk`, without the
+# prover. The circuit pins live in the workspace's [patch.crates-io].
+orchard = { version = "=0.17.0-pre.0", default-features = false, features = ["hardware-wallet", "zeroize"] }
+# The W375 signer, at the rev with `SigningKey::from_seed_and_top_leaves`.
+bonsai = { package = "zpq-blake2-160", version = "=0.4.0", default-features = false, features = ["sign", "v2"] }
+blake2b_simd = { workspace = true }
+subtle = { version = "2.6", default-features = false }
+zeroize = { workspace = true }
+zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }

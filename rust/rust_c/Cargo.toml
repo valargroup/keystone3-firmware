@@ -62,6 +62,7 @@ app_stellar = { workspace = true, optional = true }
 app_ton = { workspace = true, optional = true }
 app_zcash = { workspace = true, optional = true }
 app_zcash_bonsai = { workspace = true, optional = true }
+app_zcash_hw_key = { workspace = true, optional = true }
 app_monero = { workspace = true, optional = true }
 app_avalanche = { workspace = true, optional = true }
 app_iota = { workspace = true, optional = true }
@@ -92,6 +93,9 @@ xrp = ["dep:app_xrp"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk", "dep:app_zcash_bonsai"]
+# The hardware wallet key switch. Its protocol values are provisional, so only debug and
+# simulator builds carry it.
+zcash-hw-key = ["cypherpunk", "dep:app_zcash_hw_key"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]
 iota = ["dep:app_iota", "dep:bcs"]
@@ -136,11 +140,11 @@ production-cypherpunk = ["use-allocator", "cypherpunk"]
 # debug
 debug-multi-coins = ["test_cmd", "use-allocator", "multi-coins"]
 debug-btc-only = ["test_cmd", "use-allocator", "btc-only"]
-debug-cypherpunk = ["test_cmd", "use-allocator", "cypherpunk"]
+debug-cypherpunk = ["test_cmd", "use-allocator", "cypherpunk", "zcash-hw-key"]
 # simulator
 simulator-multi-coins = ["simulator", "multi-coins"]
 simulator-btc-only = ["simulator", "btc-only"]
-simulator-cypherpunk = ["simulator", "cypherpunk"]
+simulator-cypherpunk = ["simulator", "cypherpunk", "zcash-hw-key"]
 # make IDE happy
 default = ["debug-cypherpunk"]
 

@@ -288,6 +288,9 @@ int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int see
                               const char *password);
 const char *GetCurrentAccountZcashBonsaiKey(void);
 int32_t LoadCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password, const uint8_t *cacheKey);
+#define ZCASH_HW_KEY_PAIRING_LEN                64
+int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password);
+const uint8_t *GetCurrentAccountZcashHwKeyPairing(void);
 #endif
 int32_t AccountPublicInfoSwitch(uint8_t accountIndex, const char *password, bool newKey);
 int32_t TempAccountPublicInfo(uint8_t accountIndex, const char *password, bool set);

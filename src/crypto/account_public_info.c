@@ -339,6 +339,15 @@ static char g_zcashBonsaiKey[ZCASH_BONSAI_KEY_HEX_LEN + 1] = {0};
 // device doesn't give the vault address away.
 static char g_zcashBonsaiKeyBlob[ZCASH_BONSAI_KEY_BLOB_LEN + 1] = {0};
 #endif
+#ifdef FEATURE_ZCASH_HW_KEY
+// The stored record of the hardware wallet key switch's W375 key: its public key, `k`, its top
+// tree's leaves and a MAC under a key from the seed.
+#define ZCASH_HW_KEY_RECORD_LEN                 18537
+// `k` then the commitment trapdoor `r` of that key, which pairing hands the phone, or all zero.
+// Only set once the stored record passes its MAC at unlock.
+static uint8_t g_zcashHwKeyPairing[ZCASH_HW_KEY_PAIRING_LEN] = {0};
+static bool g_zcashHwKeyPairingValid = false;
+#endif
 
 // 1.0.1 support slip39 for ada
 static const char g_xpubInfoVersion[] = "1.0.2";
@@ -1400,6 +1409,89 @@ int32_t LoadCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password, co
 }
 #endif
 
+#ifdef FEATURE_ZCASH_HW_KEY
+/// Reads account `accountIndex`'s stored hardware wallet key record. A short or failed read
+/// leaves zeros, which fail the MAC.
+static void ReadZcashHwKeyRecord(uint8_t accountIndex, uint8_t *record)
+{
+    memset_s(record, ZCASH_HW_KEY_RECORD_LEN, 0, ZCASH_HW_KEY_RECORD_LEN);
+    Gd25FlashReadBuffer(SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + accountIndex * SPI_FLASH_ADDR_EACH_SIZE,
+                        record, ZCASH_HW_KEY_RECORD_LEN);
+}
+
+/// Replaces account `accountIndex`'s stored hardware wallet key record with `record`.
+static int32_t WriteZcashHwKeyRecord(uint8_t accountIndex, const uint8_t *record)
+{
+    uint32_t addr = SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
+    for (uint32_t sector = addr; sector < addr + SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY;
+            sector += GD25QXX_SECTOR_SIZE) {
+        int32_t ret = Gd25FlashSectorErase(sector);
+        if (ret != SUCCESS_CODE) {
+            return ret;
+        }
+    }
+    return Gd25FlashWriteBuffer(addr, record, ZCASH_HW_KEY_RECORD_LEN) == ZCASH_HW_KEY_RECORD_LEN ?
+           SUCCESS_CODE : ERR_GENERAL_FAIL;
+}
+
+/// Checks the stored record of the hardware wallet key switch's W375 key against the seed, then
+/// keeps the key's pairing values in RAM. When the record is missing, as on the first unlock
+/// after setup, or fails its MAC, builds the key from the seed and stores a new record. Does
+/// nothing for a passphrase wallet or a short seed, which have no Bonsai keys.
+int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password)
+{
+    ASSERT(accountIndex <= 2);
+    CLEAR_ARRAY(g_zcashHwKeyPairing);
+    g_zcashHwKeyPairingValid = false;
+    if (GetIsTempAccount() || !IsZcashBonsaiSupportedForCurrentMnemonic()) {
+        return SUCCESS_CODE;
+    }
+
+    uint8_t *record = EXT_MALLOC(ZCASH_HW_KEY_RECORD_LEN);
+    if (record == NULL) {
+        return ERR_GENERAL_FAIL;
+    }
+    uint8_t seed[SEED_LEN] = {0};
+    int seedLen = GetCurrentAccountSeedLen();
+    int32_t ret;
+    do {
+        ret = GetAccountSeed(accountIndex, seed, password);
+        CHECK_ERRCODE_BREAK("load seed for zcash hw key", ret);
+        ReadZcashHwKeyRecord(accountIndex, record);
+        int32_t opened = zcash_hw_key_open(seed, seedLen, record, ZCASH_HW_KEY_RECORD_LEN,
+                                           g_zcashHwKeyPairing, sizeof(g_zcashHwKeyPairing));
+        if (opened == 0) {
+            break;
+        }
+        if (opened < 0) {
+            ret = ERR_GENERAL_FAIL;
+            break;
+        }
+        // 1: nothing stored, 2: failed MAC, 3: passed its MAC but malformed.
+        printf("zcash hw key record unusable (%d), rebuilding\r\n", (int)opened);
+        GuiApiEmitSignal(SIG_START_GENERATE_XPUB, NULL, 0);
+        ret = zcash_hw_key_build(seed, seedLen, record, ZCASH_HW_KEY_RECORD_LEN,
+                                 g_zcashHwKeyPairing, sizeof(g_zcashHwKeyPairing)) == 0 ?
+              WriteZcashHwKeyRecord(accountIndex, record) : ERR_GENERAL_FAIL;
+        GuiApiEmitSignal(SIG_END_GENERATE_XPUB, NULL, 0);
+    } while (0);
+    CLEAR_ARRAY(seed);
+    EXT_FREE(record);
+    g_zcashHwKeyPairingValid = ret == SUCCESS_CODE;
+    if (!g_zcashHwKeyPairingValid) {
+        CLEAR_ARRAY(g_zcashHwKeyPairing);
+    }
+    return ret;
+}
+
+/// `k` then `r` for the current account's hardware wallet key, or NULL before unlock or for an
+/// account without one.
+const uint8_t *GetCurrentAccountZcashHwKeyPairing(void)
+{
+    return g_zcashHwKeyPairingValid ? g_zcashHwKeyPairing : NULL;
+}
+#endif
+
 int32_t TempAccountPublicInfo(uint8_t accountIndex, const char *password, bool set)
 {
     uint32_t i;
@@ -1575,6 +1667,9 @@ int32_t DeleteAccountPublicInfoFlash(uint8_t accountIndex)
         {SPI_FLASH_ADDR_USER1_MUTABLE_DATA, SPI_FLASH_SIZE_USER1_MUTABLE_DATA},
         {SPI_FLASH_ADDR_USER1_MULTI_SIG_DATA, SPI_FLASH_SIZE_USER1_MULTI_SIG_DATA},
         {SPI_FLASH_RSA_USER1_DATA, SPI_FLASH_RSA_SIZE_USER1_DATA},
+#ifdef CYPHERPUNK_VERSION
+        {SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY, SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY},
+#endif
     };
     int32_t result = SUCCESS_CODE;
     for (uint32_t i = 0; i < sizeof(regions) / sizeof(regions[0]); i++) {
@@ -1811,6 +1906,10 @@ static bool GetPublicKeyFromJsonString(const char *string)
     CLEAR_ARRAY(g_zcashBonsaiKey);
     CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
 #endif
+#ifdef FEATURE_ZCASH_HW_KEY
+    CLEAR_ARRAY(g_zcashHwKeyPairing);
+    g_zcashHwKeyPairingValid = false;
+#endif
     do {
         rootJson = cJSON_Parse(string);
         if (rootJson == NULL) {
@@ -1926,6 +2025,10 @@ static void FreePublicKeyRam(void)
 #ifdef CYPHERPUNK_VERSION
     CLEAR_ARRAY(g_zcashBonsaiKey);
     CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
+#endif
+#ifdef FEATURE_ZCASH_HW_KEY
+    CLEAR_ARRAY(g_zcashHwKeyPairing);
+    g_zcashHwKeyPairingValid = false;
 #endif
     for (uint32_t i = 0; i < XPUB_TYPE_NUM; i++) {
         if (g_accountPublicInfo[i].value != NULL) {

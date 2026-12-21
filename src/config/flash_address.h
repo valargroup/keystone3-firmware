@@ -22,6 +22,11 @@
 
 #define SPI_FLASH_ADDR_EACH_SIZE                0x19000
 
+// Zcash hardware wallet key record, 20KB. Each account's copy is SPI_FLASH_ADDR_EACH_SIZE
+// past the last, like the regions below, so the third ends at 0x00FA6000.
+#define SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY       0x00F6F000
+#define SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY       0x5000
+
 //USER1 DATA, 100KB
 
 #define SPI_FLASH_ADDR_USER1_DATA               0x00FB2000
