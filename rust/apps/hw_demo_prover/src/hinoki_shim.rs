@@ -90,28 +90,6 @@ pub mod std {
         pub use alloc::sync::Arc;
         use core::cell::{OnceCell, RefCell, RefMut};
 
-        pub mod atomic {
-            use core::cell::Cell;
-            pub use core::sync::atomic::*;
-
-            /// The Cortex-M4 has no 64-bit atomics; the prover's counters only need a cell.
-            pub struct AtomicU64(Cell<u64>);
-
-            // SAFETY: the prover runs on one thread; see the module docs.
-            unsafe impl Sync for AtomicU64 {}
-
-            impl AtomicU64 {
-                pub const fn new(value: u64) -> Self {
-                    Self(Cell::new(value))
-                }
-                pub fn fetch_add(&self, value: u64, _: Ordering) -> u64 {
-                    let old = self.0.get();
-                    self.0.set(old.wrapping_add(value));
-                    old
-                }
-            }
-        }
-
         /// A lock for one thread.
         pub struct Mutex<T>(RefCell<T>);
 
@@ -150,24 +128,6 @@ pub mod std {
             fn deref(&self) -> &T {
                 self.cell
                     .get_or_init(|| (self.init.take().expect("initialized once"))())
-            }
-        }
-
-        /// A value set once, for one thread.
-        pub struct OnceLock<T>(OnceCell<T>);
-
-        // SAFETY: the prover runs on one thread; see the module docs.
-        unsafe impl<T> Sync for OnceLock<T> {}
-
-        impl<T> OnceLock<T> {
-            pub const fn new() -> Self {
-                Self(OnceCell::new())
-            }
-            pub fn get(&self) -> Option<&T> {
-                self.0.get()
-            }
-            pub fn set(&self, value: T) -> Result<(), T> {
-                self.0.set(value)
             }
         }
     }

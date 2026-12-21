@@ -27,6 +27,7 @@ mod pinned;
 mod prf_expand;
 
 use self::pinned::{spend_auth_generator, KEY_DIGEST, TRANSCRIPT_DOMAIN};
+pub(crate) use self::pinned::{FRAMES_FILE_DIGEST, KEY_FILE_DIGEST};
 
 type Fp = pallas::Base;
 type Scalar = pallas::Scalar;

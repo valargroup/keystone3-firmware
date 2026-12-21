@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Copy the key switch prover's sources into this no_std crate.
 
-    tools/port.py <halo2 checkout> <orchard checkout>
+    tools/port.py <halo2 checkout> <orchard checkout> <export dir>
 
 A Keystone answers a key switch by proving the key switch authorization
 statement itself (orchard's `circuit::recovery::key_switch_authorization`).
 It synthesizes the statement's witness from `sk` with the same circuit code a
 phone runs, then proves with Hinoki's low-memory prover. None of that code
 builds without std, so this copies it here. The copies are generated, never
-edited by hand: change the halo2 checkout (valargroup/halo2 adam/hinoki-lowmem)
-or the orchard one (valargroup/orchard adam/hw-key-switch-demo) and run this
-again.
+edited by hand: change the halo2 checkout (valargroup/halo2
+adam/hinoki-lowmem-prover) or the orchard one (valargroup/orchard
+adam/hw-key-switch-demo) and run this again. The export dir is where orchard's
+`key_switch_device_export` example wrote the key and frames files for the SD
+card: their BLAKE2b-256 digests are pinned in `src/ksa/pinned.rs`, so the device
+proves only from those files.
 
 - `src/hinoki_prover`: halo2_proofs' `plonk/hinoki`, as the Keystone bench's
   `port_hinoki.py` copies it.
@@ -24,10 +27,11 @@ Each file names `std::` through a shim of core and alloc, takes `cfg(test)` and
 the std-only features as off and `unstable-hinoki` as on, and imports the
 shim's prelude.
 """
-import pathlib, re, shutil, subprocess, sys
+import hashlib, pathlib, re, shutil, subprocess, sys
 
 halo2 = pathlib.Path(sys.argv[1])
 orchard = pathlib.Path(sys.argv[2])
+export = pathlib.Path(sys.argv[3])
 crate = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -176,10 +180,8 @@ impl DeviceKey {
         inputs: &[bool],
         advice: impl Fn(usize) -> Fp,
     ) -> Result<HinokiProof, String> {
-        LOWMEM.with(|flag| flag.set(true));
-        let proof = self.key.prove_with_advice(instance, inputs, advice);
-        LOWMEM.with(|flag| flag.set(false));
-        proof
+        let _mode = LowMemory::enter();
+        self.key.prove_with_advice(instance, inputs, advice)
     }
 }
 '''
@@ -358,6 +360,8 @@ def port_statement():
     circuit = circuit.replace("struct KeySwitchAuth {", "pub(super) struct KeySwitchAuth {").replace("struct Config {", "pub(super) struct Config {").replace(
         "    fn new(", "    pub(super) fn new(")
     domain = re.search(r'const TRANSCRIPT_DOMAIN: &\[u8\] = (b"[^"]*");', statement).group(1)
+    files = {name: list(hashlib.blake2b((export / name).read_bytes(), digest_size=32).digest())
+             for name in ("ksa_key_split.zst", "ksa_frames.bin")}
     digest = (orchard / "src/circuit_data/circuit_description_ironwood_key_switch_authorization").read_bytes()
     assert len(digest) == 32
     generator = cut((orchard / "src/constants/fixed_bases/spend_auth_g.rs").read_text(),
@@ -373,6 +377,14 @@ pub(super) const TRANSCRIPT_DOMAIN: &[u8] = {domain};
 /// orchard's `key_switch_authorization::KEY_DIGEST`: the key a device loads must have it.
 pub(super) const KEY_DIGEST: [u8; 32] = {list(digest)};
 
+/// The BLAKE2b-256 digest of the key file, `ksa_key_split.zst`. The device checks it before
+/// it parses the file: the key's own checks catch a mismatched key, not a tampered one.
+pub(crate) const KEY_FILE_DIGEST: [u8; 32] = {files["ksa_key_split.zst"]};
+
+/// The BLAKE2b-256 digest of the schedule frames file, `ksa_frames.bin`, which nothing in the
+/// prover checks.
+pub(crate) const FRAMES_FILE_DIGEST: [u8; 32] = {files["ksa_frames.bin"]};
+
 {generator}
 /// orchard's `spend_auth_g::generator`.
 pub(super) fn spend_auth_generator() -> pallas::Affine {{
@@ -382,7 +394,7 @@ pub(super) fn spend_auth_generator() -> pallas::Affine {{
     )
     .unwrap()
 }}
-''', f"{origin} src/circuit/recovery/key_switch_authorization.rs, src/circuit_data and src/constants/fixed_bases/spend_auth_g.rs", None)
+''', f"{origin} src/circuit/recovery/key_switch_authorization.rs, src/circuit_data and src/constants/fixed_bases/spend_auth_g.rs, and the export's files", None)
     emit(dst, "circuit.rs", '''//! The key switch authorization statement's circuit.
 
 use halo2_gadgets::{blake2b::{Blake2bConfig, Blake2bHasher}, ecc::chip::CompleteCurveConfig, utilities::reduction::ReductionConfig};

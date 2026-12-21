@@ -86,9 +86,11 @@ mod keystone {
             ctx: *mut c_void,
             stack_bytes: u32,
             on_chip: bool,
+            stack_used: *mut u32,
         ) -> i32;
         fn HwDemoReadFile(path: *const c_char, buf: *mut u8, len: u32) -> i32;
         fn HwDemoLargestFreeBlock() -> usize;
+        fn HwDemoHeap(reset_peak: bool, peak: *mut usize) -> usize;
         fn HwDemoNowMs() -> u32;
         fn HwDemoLog(line: *const c_char);
     }
@@ -101,16 +103,19 @@ mod keystone {
 
     const PLATFORM: Platform = Platform {
         read_file,
+        fill_random,
         largest_free_block,
+        heap,
         now_ms,
         run_deep,
     };
 
-    /// The device's prover, which proves with a fresh seed from its TRNG.
+    /// The device's prover, which seeds each proof from its random number generator.
     pub(super) struct Prover;
 
     impl KeySwitchProver for Prover {
-        /// Proves on a task with an on-chip stack, and logs each step's time.
+        /// Proves on a task with an on-chip stack, and logs each step's time, the heap's
+        /// peaks and the stacks used.
         fn prove(
             &self,
             sk: &SpendingKey,
@@ -118,52 +123,71 @@ mod keystone {
             trapdoor: &KeyCommitmentTrapdoor,
             message: &[u8; 32],
         ) -> Result<Vec<u8>, String> {
-            let mut seed = [0; 32];
-            // SAFETY: `seed` holds the 32 bytes asked for.
-            if unsafe { GenerateTRNGRandomness(seed.as_mut_ptr(), 32) } != 0 {
-                return Err("the TRNG gave no randomness".into());
-            }
             let mut proved = None;
-            let stack = run_on_stack(
+            let (stack, stack_used) = run_on_stack(
                 &mut || {
-                    proved = Some(app_hw_demo_prover::prove(
-                        PLATFORM, sk, extra, trapdoor, message, seed,
-                    ))
+                    proved = Some(app_hw_demo_prover::prove(PLATFORM, sk, extra, trapdoor, message))
                 },
                 PROVER_STACK_BYTES,
                 true,
             );
-            let proved = proved.ok_or("no task to prove on")??;
+            let proved = proved.ok_or("no task to prove on")?.inspect_err(|err| {
+                log(&format!("ksa failed: {err}"));
+            })?;
             let stack = if stack == 0 { "on-chip" } else { "psram" };
-            log(&format!("ksa {} prover_stack={stack}", proved.trace));
+            log(&format!(
+                "ksa {} prover_stack={stack} prover_stack_bytes={stack_used}",
+                proved.trace
+            ));
             Ok(proved.proof)
         }
     }
 
     /// Runs `job` on a new task with a stack of `stack_bytes`, on-chip if `on_chip` and
     /// there is room, and returns once it has run: 0 for an on-chip stack, 1 for PSRAM,
-    /// -1 when no task started.
-    fn run_on_stack(job: &mut dyn FnMut(), stack_bytes: u32, on_chip: bool) -> i32 {
+    /// -1 when no task started, with the bytes of the stack it used.
+    fn run_on_stack(job: &mut dyn FnMut(), stack_bytes: u32, on_chip: bool) -> (i32, u32) {
         extern "C" fn run(ctx: *mut c_void) {
             // SAFETY: `ctx` is the `&mut dyn FnMut()` below, which outlives the task:
             // `HwDemoRunOnStack` returns only once this has.
             unsafe { (*ctx.cast::<&mut dyn FnMut()>())() }
         }
         let mut job = job;
+        let mut used = 0;
         // SAFETY: `run` takes `ctx` as passed, and the task ends before `job` is dropped.
-        unsafe {
+        let stack = unsafe {
             HwDemoRunOnStack(
                 run,
                 (&mut job as *mut &mut dyn FnMut()).cast(),
                 stack_bytes,
                 on_chip,
+                &mut used,
             )
-        }
+        };
+        (stack, used)
     }
 
-    /// Runs witness synthesis on its PSRAM stack.
-    fn run_deep(job: &mut dyn FnMut()) {
-        run_on_stack(job, SYNTHESIS_STACK_BYTES, false);
+    /// Runs witness synthesis on its PSRAM stack, and returns the bytes of it used.
+    fn run_deep(job: &mut dyn FnMut()) -> usize {
+        run_on_stack(job, SYNTHESIS_STACK_BYTES, false).1 as usize
+    }
+
+    /// Fills `seed` from the device's random number generator, which mixes the MCU's TRNG
+    /// with both secure elements' and halts the device if any of them fails.
+    fn fill_random(seed: &mut [u8]) -> bool {
+        seed.chunks_mut(u8::MAX as usize).all(|chunk| {
+            // SAFETY: `chunk` holds the `chunk.len()` bytes asked for, at most 255.
+            unsafe { GenerateTRNGRandomness(chunk.as_mut_ptr(), chunk.len() as u8) == 0 }
+        })
+    }
+
+    /// The PSRAM heap's bytes in use now, and its peak since the last reset.
+    fn heap(reset_peak: bool) -> (usize, usize) {
+        let mut peak = 0;
+        // SAFETY: reads the heap's counters, and resets its low-water mark under the
+        // scheduler lock.
+        let in_use = unsafe { HwDemoHeap(reset_peak, &mut peak) };
+        (in_use, peak)
     }
 
     /// Reads a whole file from the SD card.

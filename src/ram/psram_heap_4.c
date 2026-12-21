@@ -257,6 +257,15 @@ size_t PsramGetLargestFreeBlockSize(void)
     return largest > xHeapStructSize ? largest - xHeapStructSize : 0;
 }
 
+/// Starts a new low-water mark at the current free size, so PsramGetMinimumEverFreeHeapSize
+/// reports the heap's peak from here. The hw key switch demo's prover measures its peaks so.
+void PsramResetMinimumEverFreeHeapSize(void)
+{
+    vTaskSuspendAll();
+    xMinimumEverFreeBytesRemaining = xFreeBytesRemaining;
+    (void) xTaskResumeAll();
+}
+
 size_t PsramGetTotalSize(void)
 {
     return GetPsramTotalSize();

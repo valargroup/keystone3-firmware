@@ -49,21 +49,34 @@ pub const FRAMES_FILE: &CStr = c"0:/ksa_frames.bin";
 pub struct Platform {
     /// Reads a whole file from the SD card, or `None` when it can't.
     pub read_file: fn(&CStr) -> Option<Vec<u8>>,
-    /// The largest block the heap can allocate now. Return 0 to take no memory beyond what
-    /// the schedule frames free.
+    /// Fills a buffer from the device's random number generator, or returns `false` when it
+    /// can't, which fails the proof: it never falls back to a fixed or weaker seed.
+    pub fill_random: fn(&mut [u8]) -> bool,
+    /// The largest block the heap can allocate now, for BitZ's row-image cache. Return 0 to
+    /// take no more than the prover needs.
     pub largest_free_block: fn() -> usize,
-    /// A millisecond clock, for the stage times.
+    /// The heap's bytes in use now, and its most in use since the last call that passed
+    /// `true`, which starts a new peak.
+    pub heap: fn(reset_peak: bool) -> (usize, usize),
+    /// A millisecond clock, for the step times.
     pub now_ms: fn() -> u64,
-    /// Runs `job` to completion on a stack for witness synthesis, and returns once it has.
-    /// Synthesis took 49 KB of stack on a Mac and proving 17 KB, and the Keystone bench
-    /// measured the prover at 43 KB on the device, so synthesis needs a deeper stack than
-    /// the prover's 64 KB.
-    pub run_deep: fn(job: &mut dyn FnMut()),
+    /// Runs `job` to completion on a stack for witness synthesis, and returns the bytes of
+    /// that stack it used. Synthesis took 49 KB of stack on a Mac and proving 17 KB, and the
+    /// Keystone bench measured the prover at 43 KB on the device, so synthesis needs a deeper
+    /// stack than the prover's 64 KB.
+    pub run_deep: fn(job: &mut dyn FnMut()) -> usize,
 }
 
 impl Platform {
-    fn read(&self, path: &CStr) -> Option<Vec<u8>> {
-        (self.read_file)(path)
+    /// Reads `path` and checks it against `digest`, its BLAKE2b-256 hash pinned in this
+    /// firmware, before anything parses it.
+    fn read_pinned(&self, path: &CStr, digest: &[u8; 32], what: &str) -> Result<Vec<u8>, String> {
+        let file = (self.read_file)(path).ok_or_else(|| format!("the {what} is not on the card"))?;
+        let hash = blake2b_simd::Params::new().hash_length(32).hash(&file);
+        if hash.as_bytes() != digest {
+            return Err(format!("the {what} on the card is not the one this firmware pins"));
+        }
+        Ok(file)
     }
 
     fn largest_free_block(&self) -> usize {
@@ -72,81 +85,45 @@ impl Platform {
 }
 
 /// The platform of the proof that is running.
-struct Running(Cell<Option<Platform>>, Cell<[u64; STAGES.len() + 1]>, Cell<u64>);
+struct Running(Cell<Option<Platform>>);
 
 // SAFETY: one prover runs at a time, on one task (see `prove`).
 unsafe impl Sync for Running {}
 
-static RUNNING: Running = Running(Cell::new(None), Cell::new([0; STAGES.len() + 1]), Cell::new(0));
+static RUNNING: Running = Running(Cell::new(None));
 
 /// The platform of the proof that is running.
 fn platform() -> Platform {
     RUNNING.0.get().expect("a key switch proof is running")
 }
 
-/// The prover's stages and the keys the trace logs their time under. A stage runs from the
-/// previous mark to its own; marks not listed go to `other`.
-const STAGES: [(&str, &str); 8] = [
-    ("fp64 witness", "witness"),
-    ("fp64 commit", "commit"),
-    ("fp64 Pallas reductions", "pallas"),
-    ("fp64 bit sumcheck", "bits"),
-    ("  opening: BitZ reduction (folds, fingerprints, GKR)", "bitz"),
-    ("  opening: masked binary claim", "masked"),
-    ("  opening: ring switch", "ring"),
-    ("  opening: BEEP proof", "beep"),
-];
-
-/// After this mark the ring switch walks the schedule again.
-const RING_START: &str = "  opening: masked binary claim";
-
-/// Records the time a prover stage ended, and moves the schedule frames out of memory after
-/// the witness and back for the ring switch, as the Keystone bench does.
-fn mark(name: &str) {
-    if name == STAGES[0].0 {
-        schedule::lend_frames();
-    }
-    let now = (platform().now_ms)();
-    let at = STAGES
-        .iter()
-        .position(|(stage, _)| *stage == name)
-        .unwrap_or(STAGES.len());
-    let mut times = RUNNING.1.get();
-    times[at] += now - RUNNING.2.replace(now);
-    RUNNING.1.set(times);
-    if name == RING_START {
-        schedule::reload_frames();
-    }
-}
-
-/// A key switch authorization proof, and how long the device took over it.
+/// A key switch authorization proof, and what the device spent on it.
 pub struct Proved {
     /// The proof, as orchard's `KeySwitchAuthProof::as_bytes`.
     pub proof: Vec<u8>,
-    /// Each step's time in milliseconds, as `step_ms=…` pairs for the device log.
+    /// Each step's time in milliseconds, the heap in use at each step and its peaks in
+    /// kilobytes, and synthesis's stack, as `name=value` pairs for the device log.
     pub trace: String,
 }
 
 /// Proves that this device knows `sk`, whose keys and `extra` open the wallet's key
-/// commitment under `trapdoor`, signing `message`: orchard's `KeySwitchAuthKey::prove`.
-/// `seed` seeds the proof's commitment salts, as the host's OS randomness does there, so it
-/// must be fresh for every proof.
+/// commitment under `trapdoor`, signing `message`: orchard's `KeySwitchAuthKey::prove`. The
+/// proof's seeds come from `platform`'s random number generator.
 ///
-/// It reads the key and its schedule frames from the card through `platform`. One proof runs
-/// at a time, on one task: the prover's hooks keep their state in statics.
+/// It reads the key and its schedule frames from the card through `platform`, and checks
+/// both against the digests this firmware pins. One proof runs at a time, on one task: the
+/// prover's hooks keep their state in statics.
 pub fn prove(
     platform: Platform,
     sk: &SpendingKey,
     extra: &KeyCommitmentExtra,
     trapdoor: &KeyCommitmentTrapdoor,
     message: &[u8; MESSAGE_BYTES],
-    seed: [u8; 32],
 ) -> Result<Proved, String> {
     if RUNNING.0.replace(Some(platform)).is_some() {
         return Err("a key switch proof is already running".into());
     }
-    let result = prove_running(sk, extra, trapdoor, message, seed);
-    *hinoki_prover::FIXED_RANDOMNESS.lock().expect("one prover at a time") = None;
+    let result = prove_running(sk, extra, trapdoor, message);
     schedule::clear();
     RUNNING.0.set(None);
     result
@@ -157,44 +134,46 @@ fn prove_running(
     extra: &KeyCommitmentExtra,
     trapdoor: &KeyCommitmentTrapdoor,
     message: &[u8; MESSAGE_BYTES],
-    seed: [u8; 32],
 ) -> Result<Proved, String> {
     let platform = platform();
+    let kb = |bytes: usize| bytes >> 10;
+    let (heap_start, _) = (platform.heap)(true);
     let start = (platform.now_ms)();
-    let frames = platform
-        .read(FRAMES_FILE)
-        .ok_or("the key's schedule frames are not on the card")?;
-    schedule::load(&frames).ok_or("the schedule frames file is malformed")?;
-    drop(frames);
-    let key = platform.read(KEY_FILE).ok_or("the key is not on the card")?;
+    let frames = platform.read_pinned(FRAMES_FILE, &ksa::FRAMES_FILE_DIGEST, "schedule frames file")?;
+    schedule::load(frames).ok_or("the schedule frames file is malformed")?;
+    let key = platform.read_pinned(KEY_FILE, &ksa::KEY_FILE_DIGEST, "key file")?;
     let key = ksa::Key::decode(&key)?;
     let loaded = (platform.now_ms)();
+    let (heap_loaded, load_peak) = (platform.heap)(true);
 
     let mut witness = None;
-    (platform.run_deep)(&mut || {
+    let synthesis_stack = (platform.run_deep)(&mut || {
         witness = Some(ksa::Witness::synthesize(&key, sk, extra, trapdoor, message));
     });
     let witness = witness.ok_or("witness synthesis did not run")??;
     let synthesized = (platform.now_ms)();
+    let (heap_witness, synthesis_peak) = (platform.heap)(true);
 
-    *hinoki_prover::FIXED_RANDOMNESS.lock().expect("one prover at a time") = Some((seed, 0));
-    let _ = hinoki_prover::STAGE_HOOK.set(mark);
-    RUNNING.1.set([0; STAGES.len() + 1]);
-    RUNNING.2.set(synthesized);
     let proof = witness.prove(&key)?;
     let end = (platform.now_ms)();
+    let (_, prove_peak) = (platform.heap)(false);
 
-    let mut trace = format!(
-        "proof_bytes={} total_ms={} load_ms={} synthesis_ms={}",
+    let trace = format!(
+        "proof_bytes={} total_ms={} load_ms={} synthesis_ms={} prove_ms={} heap_start_kb={} \
+         load_peak_kb={} loaded_kb={} synthesis_peak_kb={} witness_kb={} prove_peak_kb={} \
+         synthesis_stack_bytes={synthesis_stack}",
         proof.len(),
         end - start,
         loaded - start,
         synthesized - loaded,
+        end - synthesized,
+        kb(heap_start),
+        kb(load_peak),
+        kb(heap_loaded),
+        kb(synthesis_peak),
+        kb(heap_witness),
+        kb(prove_peak),
     );
-    let times = RUNNING.1.get();
-    for (at, (_, stage)) in STAGES.iter().chain([&("", "other")]).enumerate() {
-        trace.push_str(&format!(" {stage}_ms={}", times[at]));
-    }
     Ok(Proved { proof, trace })
 }
 
@@ -222,7 +201,8 @@ mod tests {
         START.get_or_init(Instant::now).elapsed().as_millis() as u64
     }
 
-    /// The made-up inputs the example proved, its advice tape, and its proof.
+    /// The made-up inputs the example proved, and the public columns, BLAKE2b input bits and
+    /// advice tape the host computed for them.
     type Reference = (
         [u8; 32],
         [u8; 32],
@@ -231,33 +211,41 @@ mod tests {
         Vec<Vec<[u8; 32]>>,
         Vec<bool>,
         Vec<[u8; 32]>,
-        [u8; 32],
-        Vec<u8>,
     );
 
-    /// The device's synthesis gives the host's advice tape, and its proof is the host's proof
-    /// for the same randomness, byte for byte.
+    /// The host's random number generator, as a device's would be.
+    fn fill_random(seed: &mut [u8]) -> bool {
+        getrandom::fill(seed).is_ok()
+    }
+
+    /// The device's synthesis gives the host's advice tape, and the phone's verifier accepts
+    /// its proof.
     #[test]
-    fn proves_what_orchard_proves() {
+    fn proves_what_orchard_verifies() {
         let Some(dir) = export_dir() else {
             std::eprintln!("set HW_DEMO_KSA_EXPORT to the key_switch_device_export output");
             return;
         };
         let reference = std::fs::read(dir.join("ksa_reference.bin")).expect("the reference");
-        let (sk, extra, _, message, instance, bits, tape, seed, proof): Reference =
+        let (sk, extra, _, message, instance, bits, tape): Reference =
             postcard::from_bytes(&reference).expect("the reference decodes");
         let sk = SpendingKey::from_bytes(sk).expect("a valid spending key");
         let extra = KeyCommitmentExtra::from_bytes(extra);
         let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
         let platform = Platform {
             read_file,
+            fill_random,
             largest_free_block: || 0,
+            heap: |_| (0, 0),
             now_ms,
-            run_deep: |job| job(),
+            run_deep: |job| {
+                job();
+                0
+            },
         };
 
         RUNNING.0.set(Some(platform));
-        schedule::load(&read_file(FRAMES_FILE).expect("the frames")).expect("the frames load");
+        schedule::load(read_file(FRAMES_FILE).expect("the frames")).expect("the frames load");
         let key = ksa::Key::decode(&read_file(KEY_FILE).expect("the key")).expect("the key decodes");
         let witness = ksa::Witness::synthesize(&key, &sk, &extra, &trapdoor, &message)
             .expect("synthesis");
@@ -271,9 +259,20 @@ mod tests {
         schedule::clear();
         RUNNING.0.set(None);
 
-        let proved = prove(platform, &sk, &extra, &trapdoor, &message, seed).expect("a proof");
+        let proved = prove(platform, &sk, &extra, &trapdoor, &message).expect("a proof");
         std::eprintln!("{}", proved.trace);
-        assert!(proved.proof == proof, "the device's proof is orchard's");
+        let commitment = orchard::hardware_wallet::KeyCommitment::derive(
+            &orchard::keys::FullViewingKey::from(&sk),
+            &extra,
+            &trapdoor,
+        );
+        let verifier = orchard::circuit::KeySwitchAuthKey::new().expect("the phone's key");
+        let proof = orchard::circuit::KeySwitchAuthProof::from_bytes(proved.proof);
+        assert!(verifier.verify(&commitment, &message, &proof), "the phone accepts the proof");
+
+        // Without randomness there is no proof, not one from a fixed seed.
+        let platform = Platform { fill_random: |_| false, ..platform };
+        assert!(prove(platform, &sk, &extra, &trapdoor, &message).is_err());
     }
 }
 

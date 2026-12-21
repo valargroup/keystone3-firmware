@@ -330,8 +330,10 @@ dependencies = [
 name = "app_hw_demo_prover"
 version = "0.0.0"
 dependencies = [
+ "blake2b_simd",
  "blake3",
  "ff 0.14.0",
+ "getrandom 0.3.3",
  "group 0.14.0",
  "hashbrown 0.15.4",
  "hw_demo_halo2_gadgets",
@@ -2449,7 +2451,7 @@ dependencies = [
 [[package]]
 name = "halo2_gadgets"
 version = "0.6.0"
-source = "git+https://github.com/zcash/halo2.git?rev=05349366226b02caa462b019ce924d10474a7646#05349366226b02caa462b019ce924d10474a7646"
+source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
 dependencies = [
  "arrayvec",
  "bitvec",
@@ -2488,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "halo2_poseidon"
 version = "0.2.1"
-source = "git+https://github.com/zcash/halo2.git?rev=05349366226b02caa462b019ce924d10474a7646#05349366226b02caa462b019ce924d10474a7646"
+source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
 dependencies = [
  "bitvec",
  "ff 0.14.0",
@@ -2517,7 +2519,7 @@ dependencies = [
 [[package]]
 name = "halo2_proofs"
 version = "0.4.2"
-source = "git+https://github.com/zcash/halo2.git?rev=05349366226b02caa462b019ce924d10474a7646#05349366226b02caa462b019ce924d10474a7646"
+source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
 dependencies = [
  "blake2b_simd",
  "blake3",
@@ -2529,6 +2531,7 @@ dependencies = [
  "pasta_curves",
  "rand 0.10.3",
  "rand_core 0.10.1",
+ "ruzstd",
  "tracing",
 ]
 
@@ -2656,7 +2659,7 @@ dependencies = [
 [[package]]
 name = "hw_demo"
 version = "0.0.0"
-source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=90e4387aa553af116a200a4067f7c21de1d6cefc#90e4387aa553af116a200a4067f7c21de1d6cefc"
+source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=d3988b679e4d3b8edf7790e6dc296ec93cffefcb#d3988b679e4d3b8edf7790e6dc296ec93cffefcb"
 dependencies = [
  "blake2b_simd",
  "getrandom 0.2.16",
@@ -3571,7 +3574,7 @@ dependencies = [
 [[package]]
 name = "orchard"
 version = "0.17.0-pre.0"
-source = "git+https://github.com/valargroup/orchard.git?rev=ec2b3279cd99aef194917ceea762c1f5b4ba1fba#ec2b3279cd99aef194917ceea762c1f5b4ba1fba"
+source = "git+https://github.com/valargroup/orchard.git?rev=b70cd4f7b51d3cfe3d397d413c4044f54426e805#b70cd4f7b51d3cfe3d397d413c4044f54426e805"
 dependencies = [
  "aes 0.9.3",
  "bitvec",
@@ -3582,7 +3585,7 @@ dependencies = [
  "fpe 0.7.0",
  "getset",
  "group 0.14.0",
- "halo2_gadgets 0.6.0 (git+https://github.com/zcash/halo2.git?rev=05349366226b02caa462b019ce924d10474a7646)",
+ "halo2_gadgets 0.6.0 (git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33)",
  "halo2_poseidon 0.2.1",
  "halo2_proofs 0.4.2",
  "hex",
@@ -3603,6 +3606,7 @@ dependencies = [
  "visibility",
  "zcash_note_encryption",
  "zcash_spec",
+ "zeroize",
  "zip32 0.3.0",
 ]
 

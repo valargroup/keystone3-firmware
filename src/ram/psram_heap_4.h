@@ -12,6 +12,7 @@ void PsramFree(void *pv);
 size_t PsramGetFreeHeapSize(void);
 size_t PsramGetMinimumEverFreeHeapSize(void);
 size_t PsramGetLargestFreeBlockSize(void);
+void PsramResetMinimumEverFreeHeapSize(void);
 size_t PsramGetTotalSize(void);
 
 #endif

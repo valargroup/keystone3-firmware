@@ -1,6 +1,6 @@
 //! The device hooks the ported Hinoki prover (`hinoki_prover`) calls: its constant-time
-//! multiplies, the memory its BitZ row-image cache may take, and its schedule frames. They are
-//! the Keystone bench's (`pq_bench`'s `hinoki` module), without its timing rows.
+//! multiplies, the memory its BitZ row-image cache may take, its schedule frames and its
+//! random seeds. The multiplies are the Keystone bench's (`pq_bench`'s `hinoki` module).
 
 use alloc::vec::Vec;
 
@@ -91,26 +91,22 @@ pub(crate) fn f128_mul(a: u128, b: u128) -> u128 {
 /// point on the host, and heap headers and fragmentation take more on the device.
 const IMAGE_CACHE_RESERVE: usize = 2304 << 10;
 
-/// Empty buffers for BitZ's row-image cache, for up to `bytes` of images. The first is the
-/// memory the schedule frames held, which they lend while the prover isn't walking the
-/// schedule. The second is the largest free heap block less [`IMAGE_CACHE_RESERVE`], so a
-/// block that size cannot starve the GKR. A host takes no new memory, so its peak stays the
-/// device's.
+/// An empty buffer for BitZ's row-image cache, for up to `bytes` of images: the largest free
+/// heap block less [`IMAGE_CACHE_RESERVE`], so a block that size cannot starve the GKR. A
+/// host takes none, so its peak stays the device's.
 pub(crate) fn image_cache_buffers(bytes: usize) -> Vec<Vec<u128>> {
-    let mut buffers: Vec<Vec<u128>> = crate::schedule::lend_memory().into_iter().collect();
-    let lent = buffers
-        .iter()
-        .map(|buffer| buffer.capacity() * 16)
-        .sum::<usize>();
     let free = crate::platform().largest_free_block();
-    let words = free
-        .saturating_sub(IMAGE_CACHE_RESERVE)
-        .min(bytes.saturating_sub(lent))
-        / 16;
-    if words > 0 {
-        buffers.push(Vec::with_capacity(words));
+    let words = free.saturating_sub(IMAGE_CACHE_RESERVE).min(bytes) / 16;
+    if words == 0 {
+        return Vec::new();
     }
-    buffers
+    alloc::vec![Vec::with_capacity(words)]
+}
+
+/// Fills a proof seed from the device's random number generator, or returns `false` when it
+/// can't, which fails the proof.
+pub(crate) fn fill_random(seed: &mut [u8]) -> bool {
+    (crate::platform().fill_random)(seed)
 }
 
 pub(crate) use crate::schedule::with_schedule_frame;

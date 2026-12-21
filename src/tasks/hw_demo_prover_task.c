@@ -1,6 +1,6 @@
 // What the hw key switch demo's prover (rust_c's `zcash::hw_demo`) takes from the firmware:
-// the statement's key from the SD card, the largest free PSRAM block, a clock, the system log,
-// and tasks with stacks deep enough for the prover and for witness synthesis.
+// the statement's key from the SD card, the PSRAM heap's free space and peak, a clock, the
+// system log, and tasks with stacks deep enough for the prover and for witness synthesis.
 #include "librust_c.h"
 
 #ifdef FEATURE_ZCASH_HW_DEMO
@@ -19,6 +19,7 @@ typedef struct {
     HwDemoJob_t job;
     void *ctx;
     osSemaphoreId_t done;
+    uint32_t stackFree;
     StaticTask_t control;
 } HwDemoTask_t;
 
@@ -26,16 +27,19 @@ static void HwDemoTask(void *argument)
 {
     HwDemoTask_t *task = argument;
     task->job(task->ctx);
+    task->stackFree = uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t);
     osSemaphoreRelease(task->done);
     // The task that started this one ends it and frees its stack.
     osThreadSuspend(osThreadGetId());
 }
 
-/// Runs job(ctx) to completion on a new task with a stack of stackBytes, then ends the task.
-/// The stack is on-chip when onChip is set and the FreeRTOS heap has room, and in PSRAM
-/// otherwise. Returns 0 for an on-chip stack, 1 for a PSRAM stack, and -1 when no task started.
-int32_t HwDemoRunOnStack(HwDemoJob_t job, void *ctx, uint32_t stackBytes, bool onChip)
+/// Runs job(ctx) to completion on a new task with a stack of stackBytes, then ends the task,
+/// and sets stackUsed to the most of that stack the task used. The stack is on-chip when
+/// onChip is set and the FreeRTOS heap has room, and in PSRAM otherwise. Returns 0 for an
+/// on-chip stack, 1 for a PSRAM stack, and -1 when no task started.
+int32_t HwDemoRunOnStack(HwDemoJob_t job, void *ctx, uint32_t stackBytes, bool onChip, uint32_t *stackUsed)
 {
+    *stackUsed = 0;
     HwDemoTask_t *task = pvPortMalloc(sizeof(HwDemoTask_t));
     void *stack = onChip ? pvPortMalloc(stackBytes) : NULL;
     bool inPsram = stack == NULL;
@@ -62,6 +66,7 @@ int32_t HwDemoRunOnStack(HwDemoJob_t job, void *ctx, uint32_t stackBytes, bool o
         if (id != NULL) {
             osSemaphoreAcquire(done, osWaitForever);
             osThreadTerminate(id);
+            *stackUsed = stackBytes - task->stackFree;
             result = inPsram ? 1 : 0;
         }
     }
@@ -102,6 +107,18 @@ int32_t HwDemoReadFile(const char *path, uint8_t *buf, uint32_t len)
 size_t HwDemoLargestFreeBlock(void)
 {
     return PsramGetLargestFreeBlockSize();
+}
+
+/// The PSRAM heap's bytes in use now, and in peak its most in use since the last call that
+/// passed resetPeak, which starts a new peak.
+size_t HwDemoHeap(bool resetPeak, size_t *peak)
+{
+    if (resetPeak) {
+        PsramResetMinimumEverFreeHeapSize();
+    }
+    size_t total = PsramGetTotalSize();
+    *peak = total - PsramGetMinimumEverFreeHeapSize();
+    return total - PsramGetFreeHeapSize();
 }
 
 /// Milliseconds since boot.
