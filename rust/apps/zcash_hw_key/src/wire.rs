@@ -1,5 +1,5 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 3), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 4), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit, the full notes the device checks it against.
 
@@ -10,6 +10,7 @@ use alloc::{
 };
 
 use orchard::{
+    hardware_wallet::JOINSPLIT_SIZES,
     note::{RandomSeed, Rho},
     value::NoteValue,
     Address, Note, NoteVersion,
@@ -17,7 +18,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -26,7 +27,8 @@ const PAYMENT_RESPONSE: u8 = 6;
 
 /// A JoinSplit's notes: the full input notes, so the device can recompute their nullifiers,
 /// and each output's recipient, value and `rseed`. Output `i` takes the nullifier of input
-/// `i` as its `rho`.
+/// `i` as its `rho`. There are as many outputs as inputs, one of orchard's
+/// [`JOINSPLIT_SIZES`], and zero-value notes fill the unused ones.
 #[derive(Clone, Debug)]
 pub struct Notes {
     /// The notes it spends.
@@ -122,6 +124,14 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// `size` as the number of notes a JoinSplit takes and makes, if orchard has a circuit for it.
+pub(crate) fn joinsplit_size(size: u64) -> Result<usize, String> {
+    JOINSPLIT_SIZES
+        .into_iter()
+        .find(|known| *known as u64 == size)
+        .ok_or_else(|| format!("no JoinSplit takes {size} notes"))
+}
+
 /// Reads a payload or a transaction front to back.
 pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
@@ -214,7 +224,7 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    /// The next count and each JoinSplit's notes.
+    /// The next count, then each JoinSplit's size and notes.
     fn notes(&mut self) -> Result<Vec<Notes>, String> {
         let count = self.byte()?;
         if count == 0 {
@@ -222,9 +232,10 @@ impl<'a> Reader<'a> {
         }
         (0..count)
             .map(|_| {
+                let size = joinsplit_size(self.byte()?.into())?;
                 Ok(Notes {
-                    inputs: (0..2).map(|_| self.note()).collect::<Result<_, _>>()?,
-                    outputs: (0..2).map(|_| self.output()).collect::<Result<_, _>>()?,
+                    inputs: (0..size).map(|_| self.note()).collect::<Result<_, _>>()?,
+                    outputs: (0..size).map(|_| self.output()).collect::<Result<_, _>>()?,
                 })
             })
             .collect()
@@ -255,6 +266,7 @@ pub(crate) mod tests {
                 put_bytes(&mut out, transaction);
                 out.push(notes.len() as u8);
                 for notes in notes {
+                    out.push(notes.inputs.len() as u8);
                     for note in &notes.inputs {
                         out.extend_from_slice(&note.recipient().to_raw_address_bytes());
                         out.extend_from_slice(&note.value().inner().to_le_bytes());
@@ -277,13 +289,13 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x03\x01");
+        assert_eq!(export, b"HWKS\x04\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 2;
+        version[4] = 3;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
@@ -291,7 +303,7 @@ pub(crate) mod tests {
         for bad in [
             &trailing[..],
             &version[..],
-            b"HWKS\x03\x03",
+            b"HWKS\x04\x03",
             &export[..5],
             &empty_payment[..],
         ] {
