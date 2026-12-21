@@ -2,17 +2,20 @@
 //! `zcash-pczt` UR like Bonsai's and start with [`MAGIC`], so they use the cypherpunk
 //! Zcash review and signing screens. The device keeps its demo [`Profile`] from unlock,
 //! as it does its Bonsai vault key, so it checks and shows a request without the seed.
-//! It takes the seed only to answer.
+//! It takes the seed only to answer. Only the simulator has the key switch prover;
+//! the device refuses a key switch request.
 
-use std::sync::Mutex;
+use spin::Mutex;
 
 use super::structs::DisplayPczt;
 use crate::common::{types::PtrBytes, utils::convert_c_char};
 use crate::extract_array;
 use alloc::{format, string::String, vec::Vec};
 use app_zcash::{errors::ZcashError, pczt::structs::ParsedPczt};
+#[cfg(feature = "hw-demo-prover")]
+use hw_demo::device::auth_key;
 use hw_demo::{
-    device::{auth_key, Device, Profile},
+    device::{Device, Profile},
     wire::MAGIC,
 };
 
@@ -55,9 +58,16 @@ pub(super) fn display(data: &[u8]) -> Result<DisplayPczt, ZcashError> {
 /// Answers the request with the device derived from `seed`. For a key switch this
 /// proves the authorization statement, which takes a while.
 pub(super) fn sign(data: &[u8], seed: &[u8]) -> Result<Vec<u8>, ZcashError> {
+    #[cfg(feature = "hw-demo-prover")]
     let auth = auth_key().map_err(refused)?;
     Device::from_seed(seed)
-        .and_then(|device| device.answer(data, auth))
+        .and_then(|device| {
+            device.answer(
+                data,
+                #[cfg(feature = "hw-demo-prover")]
+                auth,
+            )
+        })
         .map(|answer| answer.response)
         .map_err(refused)
 }
@@ -68,16 +78,16 @@ pub(super) fn sign(data: &[u8], seed: &[u8]) -> Result<Vec<u8>, ZcashError> {
 pub unsafe extern "C" fn load_zcash_hw_demo_profile(seed: PtrBytes, seed_len: u32) {
     let seed = extract_array!(seed, u8, seed_len as usize);
     let profile = Device::from_seed(seed).map(|device| device.profile().clone());
-    *PROFILE.lock().unwrap() = profile.ok();
+    *PROFILE.lock() = profile.ok();
 }
 
 /// Runs `f` on the profile from unlock.
 fn with_profile<T>(f: impl FnOnce(&Profile) -> Result<T, String>) -> Result<T, ZcashError> {
-    let profile = PROFILE.lock().unwrap();
-    let profile = profile
-        .as_ref()
+    let profile = PROFILE
+        .lock()
+        .clone()
         .ok_or_else(|| refused("no demo profile; unlock again".into()))?;
-    f(profile).map_err(refused)
+    f(&profile).map_err(refused)
 }
 
 /// The error for a request the device refuses.

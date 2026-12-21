@@ -63,6 +63,7 @@ app_ton = { workspace = true, optional = true }
 app_zcash = { workspace = true, optional = true }
 app_zcash_bonsai = { workspace = true, optional = true }
 hw_demo = { workspace = true, optional = true }
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex"], optional = true }
 app_monero = { workspace = true, optional = true }
 app_avalanche = { workspace = true, optional = true }
 app_iota = { workspace = true, optional = true }
@@ -93,8 +94,10 @@ xrp = ["dep:app_xrp"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk", "dep:app_zcash_bonsai"]
-# The hardware wallet key switch demo. It needs std, so only the simulator has it.
-hw-demo = ["zcash_cypherpunk", "dep:hw_demo"]
+# The hardware wallet key switch demo: pairing and payments. A key switch needs its
+# prover, which needs std, so only the simulator adds that.
+hw-demo = ["zcash_cypherpunk", "dep:hw_demo", "dep:spin"]
+hw-demo-prover = ["hw-demo", "hw_demo/std"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]
 iota = ["dep:app_iota", "dep:bcs"]
@@ -139,11 +142,11 @@ production-cypherpunk = ["use-allocator", "cypherpunk"]
 # debug
 debug-multi-coins = ["test_cmd", "use-allocator", "multi-coins"]
 debug-btc-only = ["test_cmd", "use-allocator", "btc-only"]
-debug-cypherpunk = ["test_cmd", "use-allocator", "cypherpunk"]
+debug-cypherpunk = ["test_cmd", "use-allocator", "cypherpunk", "hw-demo"]
 # simulator
 simulator-multi-coins = ["simulator", "multi-coins"]
 simulator-btc-only = ["simulator", "btc-only"]
-simulator-cypherpunk = ["simulator", "cypherpunk", "hw-demo"]
+simulator-cypherpunk = ["simulator", "cypherpunk", "hw-demo-prover"]
 # make IDE happy
 default = ["debug-cypherpunk"]
 

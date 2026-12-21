@@ -2630,7 +2630,7 @@ dependencies = [
 [[package]]
 name = "hw_demo"
 version = "0.0.0"
-source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=27cb9ff0acad625f41bdff2f385e02f4c398277f#27cb9ff0acad625f41bdff2f385e02f4c398277f"
+source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=242f137428ae2613bb68779b1b301f79d920f833#242f137428ae2613bb68779b1b301f79d920f833"
 dependencies = [
  "blake2b_simd",
  "getrandom 0.2.16",
@@ -3516,7 +3516,7 @@ dependencies = [
 [[package]]
 name = "orchard"
 version = "0.17.0-pre.0"
-source = "git+https://github.com/valargroup/orchard.git?rev=12465a8bc1c0bf4783f65f19967c9eeedc8db892#12465a8bc1c0bf4783f65f19967c9eeedc8db892"
+source = "git+https://github.com/valargroup/orchard.git?rev=a58d5814b3c3f33778800367aec9257506a79331#a58d5814b3c3f33778800367aec9257506a79331"
 dependencies = [
  "aes 0.9.3",
  "bitvec",
@@ -4405,6 +4405,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "sim_qr_reader",
+ "spin",
  "sui-transaction-types-core",
  "thiserror-core",
  "ur-parse-lib",

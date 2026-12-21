@@ -7,6 +7,10 @@
 #include "keystore.h"
 #include "screen_manager.h"
 #include "gui_chain.h"
+#if defined(FEATURE_ZCASH_HW_DEMO) && !defined(COMPILE_SIMULATOR)
+#include "cmsis_os2.h"
+#include "log.h"
+#endif
 
 #define MAX_MEMO_LENGTH 1024
 #define ZCASH_OVERVIEW_DEFAULT_HEIGHT 480
@@ -410,7 +414,14 @@ UREncodeResult *GuiSignZcashCypherpunkWithSeed(void *data,
         }
 
         int len = GetMnemonicType() == MNEMONIC_TYPE_BIP39 ? sizeof(seed) : GetCurrentAccountEntropyLen();
+#if defined(FEATURE_ZCASH_HW_DEMO) && !defined(COMPILE_SIMULATOR)
+        uint32_t start = osKernelGetTickCount();
+#endif
         encodeResult = selectedSignFunc(data, sfp, zcashAccountIndex, false, shortSeed, seed, len);
+#if defined(FEATURE_ZCASH_HW_DEMO) && !defined(COMPILE_SIMULATOR)
+        // What answering costs on the device: for a demo payment, its Bonsai signature.
+        WriteLogFormat(EVENT_ID_HW_DEMO, "HWDEMO sign_ms=%u", osKernelGetTickCount() - start);
+#endif
         CHECK_CHAIN_BREAK(encodeResult);
     } while (0);
 

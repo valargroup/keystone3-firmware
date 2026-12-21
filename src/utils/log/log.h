@@ -10,6 +10,7 @@ enum {
     EVENT_ID_REBOOT,
     EVENT_ID_ERROR,
     EVENT_ID_BATTERY,
+    EVENT_ID_HW_DEMO,
 };
 
 enum {

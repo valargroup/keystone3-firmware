@@ -17,6 +17,10 @@
 #include "drv_mpu.h"
 #include "safe_str_lib.h"
 #endif
+#if defined(FEATURE_ZCASH_HW_DEMO) && !defined(COMPILE_SIMULATOR)
+#include "cmsis_os2.h"
+#include "log.h"
+#endif
 
 #define PIN_HASH_WIPED_MAGIC            0xA5
 
@@ -1046,7 +1050,14 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
 #ifdef FEATURE_ZCASH_HW_DEMO
         // The key switch demo checks and shows its requests from a profile derived here.
         if (GetAccountSeed(accountIndex, seed, password) == SUCCESS_CODE) {
+#ifndef COMPILE_SIMULATOR
+            uint32_t start = osKernelGetTickCount();
+#endif
             load_zcash_hw_demo_profile(seed, GetCurrentAccountSeedLen());
+#ifndef COMPILE_SIMULATOR
+            // What deriving the profile, a Bonsai keygen included, costs on the device.
+            WriteLogFormat(EVENT_ID_HW_DEMO, "HWDEMO profile_ms=%u", osKernelGetTickCount() - start);
+#endif
         }
         CLEAR_ARRAY(seed);
 #endif
