@@ -51,9 +51,11 @@ pub(crate) fn clear() {
 
 /// Calls `visit` with frame `index` of the key's schedule, read by the prover in place of the
 /// frames a host key holds.
-pub(crate) fn with_schedule_frame<R>(index: usize, visit: impl FnOnce(&[u8]) -> R) -> R {
+pub(crate) fn with_schedule_frame(index: usize, visit: &mut dyn FnMut(&[u8])) {
     let state = SCHEDULE.0.borrow();
-    let frames = state.as_ref().expect("the key's schedule frames are loaded");
+    let frames = state
+        .as_ref()
+        .expect("the key's schedule frames are loaded");
     let begin = index
         .checked_sub(1)
         .map_or(0, |previous| frames.ends[previous]);

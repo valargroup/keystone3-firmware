@@ -330,18 +330,8 @@ dependencies = [
 name = "app_hw_demo_prover"
 version = "0.0.0"
 dependencies = [
- "blake3",
- "ff 0.14.0",
  "getrandom 0.3.3",
- "group 0.14.0",
- "hashbrown 0.15.4",
- "hw_demo_halo2_gadgets",
- "hw_demo_halo2_proofs",
  "orchard 0.17.0-pre.0",
- "pasta_curves",
- "postcard",
- "ruzstd",
- "serde",
 ]
 
 [[package]]
@@ -2192,12 +2182,6 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -2450,7 +2434,7 @@ dependencies = [
 [[package]]
 name = "halo2_gadgets"
 version = "0.6.0"
-source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
+source = "git+https://github.com/valargroup/halo2.git?rev=02e1b1d1e0ce911adb65e8423b002efccb064224#02e1b1d1e0ce911adb65e8423b002efccb064224"
 dependencies = [
  "arrayvec",
  "bitvec",
@@ -2489,7 +2473,7 @@ dependencies = [
 [[package]]
 name = "halo2_poseidon"
 version = "0.2.1"
-source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
+source = "git+https://github.com/valargroup/halo2.git?rev=02e1b1d1e0ce911adb65e8423b002efccb064224#02e1b1d1e0ce911adb65e8423b002efccb064224"
 dependencies = [
  "bitvec",
  "ff 0.14.0",
@@ -2518,7 +2502,7 @@ dependencies = [
 [[package]]
 name = "halo2_proofs"
 version = "0.4.2"
-source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
+source = "git+https://github.com/valargroup/halo2.git?rev=02e1b1d1e0ce911adb65e8423b002efccb064224#02e1b1d1e0ce911adb65e8423b002efccb064224"
 dependencies = [
  "blake2b_simd",
  "blake3",
@@ -2528,9 +2512,12 @@ dependencies = [
  "indexmap",
  "maybe-rayon",
  "pasta_curves",
+ "postcard",
  "rand 0.10.3",
  "rand_core 0.10.1",
  "ruzstd",
+ "serde",
+ "spin",
  "tracing",
 ]
 
@@ -2566,9 +2553,6 @@ name = "hashbrown"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5971ac85611da7067dbfcabef3c70ebb5606018acd9e2a3903a0da507521e0d5"
-dependencies = [
- "foldhash 0.1.5",
-]
 
 [[package]]
 name = "hashbrown"
@@ -2578,7 +2562,7 @@ checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash 0.2.0",
+ "foldhash",
 ]
 
 [[package]]
@@ -2671,35 +2655,6 @@ dependencies = [
  "zcash_note_encryption",
  "zip32 0.3.0",
  "zpq-blake2-160",
-]
-
-[[package]]
-name = "hw_demo_halo2_gadgets"
-version = "0.0.0"
-dependencies = [
- "arrayvec",
- "bitvec",
- "blake2b_simd",
- "ff 0.14.0",
- "group 0.14.0",
- "hashbrown 0.15.4",
- "hw_demo_halo2_proofs",
- "num-bigint 0.4.6",
- "pasta_curves",
- "sinsemilla",
- "spin",
- "uint",
-]
-
-[[package]]
-name = "hw_demo_halo2_proofs"
-version = "0.0.0"
-dependencies = [
- "ff 0.14.0",
- "group 0.14.0",
- "hashbrown 0.15.4",
- "pasta_curves",
- "spin",
 ]
 
 [[package]]
@@ -3573,7 +3528,7 @@ dependencies = [
 [[package]]
 name = "orchard"
 version = "0.17.0-pre.0"
-source = "git+https://github.com/valargroup/orchard.git?rev=b70cd4f7b51d3cfe3d397d413c4044f54426e805#b70cd4f7b51d3cfe3d397d413c4044f54426e805"
+source = "git+https://github.com/valargroup/orchard.git?rev=dbaed5873d36b00409696a6ed006b113e3c06532#dbaed5873d36b00409696a6ed006b113e3c06532"
 dependencies = [
  "aes 0.9.3",
  "bitvec",
@@ -3584,7 +3539,7 @@ dependencies = [
  "fpe 0.7.0",
  "getset",
  "group 0.14.0",
- "halo2_gadgets 0.6.0 (git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33)",
+ "halo2_gadgets 0.6.0 (git+https://github.com/valargroup/halo2.git?rev=02e1b1d1e0ce911adb65e8423b002efccb064224)",
  "halo2_poseidon 0.2.1",
  "halo2_proofs 0.4.2",
  "hex",
@@ -3598,6 +3553,7 @@ dependencies = [
  "rand_core 0.10.1",
  "rayon",
  "reddsa",
+ "ruzstd",
  "serde",
  "sinsemilla",
  "subtle",
