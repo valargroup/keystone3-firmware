@@ -8,7 +8,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 use orchard::{
     hardware_wallet::{JoinSplitWitness, TreePath, BONSAI_V2},
     keys::{FullViewingKey, Scope},
-    Address,
+    Address, Note,
 };
 use zcash_address::unified::{self, Encoding};
 use zcash_protocol::consensus::NetworkType;
@@ -121,15 +121,13 @@ fn payment(keys: &Keys, transaction: &[u8], notes: &[Notes]) -> Result<Review, S
     if notes.len() != transaction.joinsplits.len() {
         return Err("the notes are not for the transaction's JoinSplits".into());
     }
-    let mut nullifiers = Vec::with_capacity(2 * notes.len());
-    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        // The anchor proves the inputs are in the tree, which the JoinSplit proof checks.
         let witness = JoinSplitWitness::new(
             keys.fvk.clone(),
             transaction.anchor,
-            notes.inputs.map(|note| (note, TreePath::dummy())),
-            notes.outputs,
+            spent(&notes.inputs),
+            notes.outputs.clone(),
         )?;
         let public = witness.public()?;
         let made = witness.output_notes();
@@ -170,6 +168,14 @@ fn payment(keys: &Keys, transaction: &[u8], notes: &[Notes]) -> Result<Review, S
     })
 }
 
+/// `notes` as a JoinSplit's inputs, without their tree paths, which only its proof checks.
+fn spent(notes: &[Note]) -> Vec<(Note, TreePath)> {
+    notes
+        .iter()
+        .map(|note| (*note, TreePath::dummy()))
+        .collect()
+}
+
 /// A recipient as a Mainnet unified address with its one shielded receiver.
 fn address(address: &Address) -> String {
     unified::Address::try_from_items(
@@ -187,10 +193,9 @@ mod tests {
     use super::*;
     use crate::{wire::tests::encode, Record};
     use orchard::{
-        keys::Scope,
         note::{RandomSeed, Rho},
         value::NoteValue,
-        Note, NoteVersion,
+        NoteVersion,
     };
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
@@ -220,8 +225,8 @@ mod tests {
     fn draft(salt: u8) -> Notes {
         let ours = fvk(7);
         Notes {
-            inputs: [note(&ours, 70_000, salt), note(&ours, 40_000, salt + 1)],
-            outputs: [
+            inputs: vec![note(&ours, 70_000, salt), note(&ours, 40_000, salt + 1)],
+            outputs: vec![
                 (fvk(9).address_at(0u32, Scope::External), 50_000, [3; 32]),
                 (ours.address_at(0u32, Scope::Internal), 50_000, [4; 32]),
             ],
@@ -238,8 +243,8 @@ mod tests {
                 let witness = JoinSplitWitness::new(
                     fvk(7),
                     [1; 32],
-                    notes.inputs.map(|note| (note, TreePath::dummy())),
-                    notes.outputs,
+                    spent(&notes.inputs),
+                    notes.outputs.clone(),
                 )
                 .unwrap();
                 JoinSplit::new(&witness.public().unwrap(), &witness.output_notes())

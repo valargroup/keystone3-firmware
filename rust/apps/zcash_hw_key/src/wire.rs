@@ -30,9 +30,9 @@ const PAYMENT_RESPONSE: u8 = 6;
 #[derive(Clone, Debug)]
 pub struct Notes {
     /// The notes it spends.
-    pub inputs: [Note; 2],
+    pub inputs: Vec<Note>,
     /// The notes it makes, before their `rho` is set.
-    pub outputs: [(Address, u64, [u8; 32]); 2],
+    pub outputs: Vec<(Address, u64, [u8; 32])>,
 }
 
 /// What the wallet asks the device.
@@ -205,6 +205,15 @@ impl<'a> Reader<'a> {
         .ok_or_else(|| "invalid note".to_string())
     }
 
+    /// The next output's recipient, value and `rseed`.
+    fn output(&mut self) -> Result<(Address, u64, [u8; 32]), String> {
+        Ok((
+            self.address()?,
+            u64::from_le_bytes(self.array()?),
+            self.array()?,
+        ))
+    }
+
     /// The next count and each JoinSplit's notes.
     fn notes(&mut self) -> Result<Vec<Notes>, String> {
         let count = self.byte()?;
@@ -213,16 +222,10 @@ impl<'a> Reader<'a> {
         }
         (0..count)
             .map(|_| {
-                let inputs = [self.note()?, self.note()?];
-                let mut output = || -> Result<_, String> {
-                    Ok((
-                        self.address()?,
-                        u64::from_le_bytes(self.array()?),
-                        self.array()?,
-                    ))
-                };
-                let outputs = [output()?, output()?];
-                Ok(Notes { inputs, outputs })
+                Ok(Notes {
+                    inputs: (0..2).map(|_| self.note()).collect::<Result<_, _>>()?,
+                    outputs: (0..2).map(|_| self.output()).collect::<Result<_, _>>()?,
+                })
             })
             .collect()
     }

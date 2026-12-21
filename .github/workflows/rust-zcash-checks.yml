@@ -46,7 +46,7 @@ jobs:
 
       # Release: the test proves a key switch and verifies it with orchard.
       - name: Run rust/apps/zcash_hw_key_prover
-        run: cd rust/apps/zcash_hw_key_prover && cargo +$RUST_TOOLCHAIN test --release
+        run: cd rust/apps/zcash_hw_key_prover/host_test && cargo +$RUST_TOOLCHAIN test --release
 
   # The rust_c Zcash FFI tests (batch validation, compact signatures-only
   # response) only build under the simulator feature set (the device feature
