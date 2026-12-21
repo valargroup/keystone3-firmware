@@ -1,10 +1,36 @@
-//! The stored record of the hardware wallet key switch's W375 key. At unlock the device
-//! checks the record against its seed and keeps the values it hands the phone at pairing.
-//! When the record is missing or fails its MAC the device builds a new one and stores it.
+//! The hardware wallet key switch's W375 key. At unlock the device checks the key's stored
+//! record against its seed and keeps the values it hands the phone at pairing. When the
+//! record is missing or fails its MAC the device builds a new one and stores it.
+//!
+//! Its requests travel in a `zcash-pczt` UR, so they use the cypherpunk Zcash review and
+//! signing screens. The check, parse and sign calls hand a payload that starts with
+//! [`wire::MAGIC`] to these helpers, which check it again at each step.
 
-use crate::common::types::PtrBytes;
+use super::{bonsai::zec, structs::DisplayPczt};
+use crate::common::{types::PtrBytes, utils::convert_c_char};
 use crate::{extract_array, extract_array_mut};
-use app_zcash_hw_key::{Record, RecordError, Secrets, PAIRING_BYTES, RECORD_BYTES};
+use alloc::{format, string::String, vec, vec::Vec};
+use app_zcash::{
+    errors::ZcashError,
+    pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo},
+};
+use app_zcash_hw_key::{
+    review::{self, Checked, Keys},
+    wire, Record, RecordError, Secrets, PAIRING_BYTES, RECORD_BYTES,
+};
+use zcash_vendor::{
+    zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::consensus::MainNetwork,
+};
+
+#[cfg(not(test))]
+unsafe extern "C" {
+    /// `k` then `r` of the current account's key, or null when unlock didn't open its record.
+    fn GetCurrentAccountZcashHwKeyPairing() -> *const u8;
+    /// Reads the current account's stored record. Returns 0, or nonzero when it can't.
+    fn ReadCurrentZcashHwKeyRecord(record: *mut u8, len: u32) -> i32;
+    /// Replaces the current account's stored record. Returns 0, or nonzero when it can't.
+    fn WriteCurrentZcashHwKeyRecord(record: *const u8, len: u32) -> i32;
+}
 
 /// The record passed and `pairing` holds `k` then `r`.
 const OPENED: i32 = 0;
@@ -74,4 +100,156 @@ pub unsafe extern "C" fn zcash_hw_key_build(
     extract_array_mut!(record, u8, record_len).copy_from_slice(&bytes);
     extract_array_mut!(pairing, u8, pairing_len).copy_from_slice(&built.pairing(&secrets));
     OPENED
+}
+
+/// Whether a `zcash-pczt` payload is a hardware wallet key request rather than a PCZT.
+pub(super) fn handles(data: &[u8]) -> bool {
+    data.starts_with(wire::MAGIC)
+}
+
+/// Checks a request against `account`'s viewing key in `ufvk`, without the seed. Only
+/// account 0 has the key, and only once unlock opened its record. Requests come by QR only:
+/// over USB the device signs on a task with a smaller stack than the W375 signer needs.
+pub(super) fn check(
+    data: &[u8],
+    ufvk: &str,
+    account: u32,
+    over_usb: bool,
+) -> Result<Checked, ZcashError> {
+    if over_usb {
+        return Err(refused(
+            "hardware wallet key requests are only supported over QR",
+        ));
+    }
+    if account != 0 || !paired() {
+        return Err(refused(
+            "only Zcash account 0 of a 24-word wallet has a hardware wallet key",
+        ));
+    }
+    let fvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
+        .ok()
+        .and_then(|ufvk| ufvk.orchard().map(|fvk| fvk.to_bytes()))
+        .and_then(|fvk| Keys::new(&fvk))
+        .ok_or_else(|| refused("the account has no Orchard viewing key"))?;
+    review::check(&fvk, data).map_err(refused)
+}
+
+/// The request in the form of the Zcash transaction screen. A payment lists the notes it
+/// spends and every output under Ironwood. Pairing says what it shares.
+pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError> {
+    let review = match check(data, ufvk, 0, false)? {
+        Checked::Export => {
+            let mut display = DisplayPczt::from(&ParsedPczt::new(
+                None,
+                None,
+                None,
+                String::new(),
+                String::new(),
+                false,
+            ));
+            display.hw_key_notice = convert_c_char(
+                "Pair this device's hardware wallet key with the wallet. It shares the viewing \
+                 key of Zcash account 0, the key's public key and its key commitment trapdoor."
+                    .into(),
+            );
+            return Ok(display);
+        }
+        Checked::Payment(review) => review,
+    };
+    let from = review
+        .inputs
+        .iter()
+        .map(|&value| ParsedFrom::new(None, zec(value), value, true))
+        .collect();
+    let to = review
+        .outputs
+        .iter()
+        .map(|output| {
+            ParsedTo::new(
+                if output.change {
+                    "<internal-address>".into()
+                } else {
+                    output.address.clone()
+                },
+                zec(output.value),
+                output.value,
+                output.change,
+                false,
+                None,
+                output.mine,
+            )
+        })
+        .collect();
+    let sent = review
+        .outputs
+        .iter()
+        .filter(|output| !output.change)
+        .try_fold(0u64, |sum, output| sum.checked_add(output.value))
+        .ok_or_else(|| refused("the payment's outputs overflow"))?;
+    Ok(DisplayPczt::from(&ParsedPczt::new(
+        None,
+        None,
+        Some(ParsedOrchard::new(from, to)),
+        zec(sent),
+        zec(review.fee),
+        false,
+    )))
+}
+
+/// Checks the request again with `seed` and answers it. Restores the W375 key from the
+/// stored record, or rebuilds it and stores the new record when the stored one fails.
+pub(super) fn sign(
+    data: &[u8],
+    account: u32,
+    seed: &[u8],
+    over_usb: bool,
+) -> Result<Vec<u8>, ZcashError> {
+    if over_usb || account != 0 {
+        return Err(refused(
+            "only Zcash account 0 answers hardware wallet key requests",
+        ));
+    }
+    let secrets = Secrets::from_seed(seed).map_err(|_| refused("the seed can't derive the key"))?;
+    let mut stored = vec![0; RECORD_BYTES];
+    // A record that can't be read stays zero, which fails its check and is rebuilt.
+    read_record(&mut stored);
+    let answer = review::answer(&secrets, &stored, data);
+    if let Some(rebuilt) = answer.rebuilt {
+        // A failed write only costs the next unlock a rebuild.
+        write_record(&rebuilt.bytes);
+    }
+    answer.response.map_err(refused)
+}
+
+/// Whether unlock opened the current account's record.
+fn paired() -> bool {
+    #[cfg(not(test))]
+    return unsafe { !GetCurrentAccountZcashHwKeyPairing().is_null() };
+    #[cfg(test)]
+    true
+}
+
+/// Reads the current account's stored record into `record`.
+fn read_record(record: &mut [u8]) {
+    #[cfg(not(test))]
+    unsafe {
+        ReadCurrentZcashHwKeyRecord(record.as_mut_ptr(), record.len() as u32);
+    }
+    #[cfg(test)]
+    let _ = record;
+}
+
+/// Replaces the current account's stored record with `record`.
+fn write_record(record: &[u8]) {
+    #[cfg(not(test))]
+    unsafe {
+        WriteCurrentZcashHwKeyRecord(record.as_ptr(), record.len() as u32);
+    }
+    #[cfg(test)]
+    let _ = record;
+}
+
+/// A refused request.
+fn refused(why: impl Into<String>) -> ZcashError {
+    ZcashError::InvalidDataError(format!("hardware wallet key: {}", why.into()))
 }
