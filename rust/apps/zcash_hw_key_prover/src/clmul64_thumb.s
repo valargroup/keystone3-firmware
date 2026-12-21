@@ -1,8 +1,8 @@
-@ The 64-by-64-bit carry-less multiply of `hinoki::clmul64`, and the GF(2^128) multiply of
-@ `hinoki::f128_mul`, for the Cortex-M4.
+@ The 64-by-64-bit carry-less multiply and the GF(2^128) multiply that halo2's Hinoki prover
+@ links on a 32-bit Arm build without std, for the Cortex-M4.
 @
-@ It computes what `hinoki::clmul64_rust` does: three 32-by-32-bit products (Karatsuba), each
-@ from sixteen integer multiplies of lanes of every fourth bit. In Rust those products need more
+@ The carry-less multiply is three 32-by-32-bit products (Karatsuba), each from sixteen
+@ integer multiplies of lanes of every fourth bit. In Rust those products need more
 @ live values than the core has registers, so the compiler spills about 90 times per call. Here
 @ the eight lanes and two 64-bit accumulators fill the working registers, and the stack holds
 @ only the Karatsuba operands and partial products.
@@ -10,14 +10,14 @@
 @ Constant time: straight-line code with no branches or data-dependent addresses. UMULL and
 @ UMLAL take one cycle on the Cortex-M4 whatever their operands.
 @
-@ u128 pq_bench_clmul64(u64 a, u64 b), AAPCS: a in r0:r1, b in r2:r3, the product in r0-r3.
-@ u128 pq_bench_f128_mul(u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi), AAPCS: a in r0-r3, b on the
+@ u128 halo2_hinoki_clmul64(u64 a, u64 b), AAPCS: a in r0:r1, b in r2:r3, the product in r0-r3.
+@ u128 halo2_hinoki_f128_mul(u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi), AAPCS: a in r0-r3, b on the
 @ stack, and the reduced GF(2^128) product in r0-r3: the Karatsuba multiply and reduction of
 @ `binary_field::F128`'s `Mul`, with no Rust glue between its three carry-less multiplies.
 
     .syntax unified
     .thumb
-    .section .text.pq_bench_clmul64, "ax", %progbits
+    .section .text.halo2_hinoki_clmul64, "ax", %progbits
 
 @ (r12, lr) = the 64-bit carry-less product of x in r3 and y in r7. Clobbers r0-r11.
 @
@@ -116,24 +116,24 @@
     eor r2, r2, lr
     .endm
 
-    .global pq_bench_clmul64
-    .type pq_bench_clmul64, %function
+    .global halo2_hinoki_clmul64
+    .type halo2_hinoki_clmul64, %function
     .thumb_func
     .p2align 2
-pq_bench_clmul64:
+halo2_hinoki_clmul64:
     push {r4-r11, lr}
     @ The multiply's 32 bytes, and 4 more keep the stack 8-byte aligned.
     sub sp, sp, #36
     pq_clmul64
     add sp, sp, #36
     pop {r4-r11, pc}
-    .size pq_bench_clmul64, . - pq_bench_clmul64
+    .size halo2_hinoki_clmul64, . - halo2_hinoki_clmul64
 
-    .global pq_bench_f128_mul
-    .type pq_bench_f128_mul, %function
+    .global halo2_hinoki_f128_mul
+    .type halo2_hinoki_f128_mul, %function
     .thumb_func
     .p2align 2
-pq_bench_f128_mul:
+halo2_hinoki_f128_mul:
     push {r4-r11, lr}
     @ Frame: [0] the multiply's 32 bytes; [32] a_lo; [40] a_hi; [48] low product; [64] high
     @ product. 84 bytes keep the stack 8-byte aligned, and put b_lo at [120] and b_hi at [128].
@@ -214,7 +214,7 @@ pq_bench_f128_mul:
     eor r3, r3, r10, lsr #25
     add sp, sp, #84
     pop {r4-r11, pc}
-    .size pq_bench_f128_mul, . - pq_bench_f128_mul
+    .size halo2_hinoki_f128_mul, . - halo2_hinoki_f128_mul
 
     .purgem pq_clmul64
     .purgem pq_bmul32

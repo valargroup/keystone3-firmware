@@ -3,24 +3,11 @@ name = "app_zcash_hw_key_prover"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "The Keystone's prover for the hardware wallet key switch: the authorization statement's witness synthesis and Hinoki's low-memory prover, without std."
+description = "The Keystone's prover for the hardware wallet key switch: orchard's device prover, with the device's random number generator, heap and multiplies."
 
 [dependencies]
-# The circuit API and gadgets the statement synthesizes with, ported by tools/port.py.
-halo2_proofs = { package = "zcash_hw_key_halo2_proofs", path = "halo2_proofs" }
-halo2_gadgets = { package = "zcash_hw_key_halo2_gadgets", path = "halo2_gadgets" }
-# The keys and commitment the statement's public inputs come from.
-orchard = { version = "=0.17.0-pre.0", default-features = false, features = ["hardware-wallet"] }
-ff = { version = "0.14", default-features = false, features = ["alloc"] }
-group = { version = "0.14", default-features = false }
-pasta_curves = { version = "0.6.4", default-features = false, features = ["alloc", "bits", "serde"] }
-# The low-memory Hinoki prover (src/hinoki_prover): its hash, its key format and the zstd
-# frames its binary circuit schedule is stored in.
-blake3 = { version = "1.8", default-features = false }
-hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
-postcard = { version = "1.1", default-features = false, features = ["alloc"] }
-ruzstd = { version = "0.8", default-features = false }
-serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"] }
+# The statement's witness synthesis, Hinoki's low-memory prover and its key, without std.
+orchard = { version = "=0.17.0-pre.0", default-features = false, features = ["hardware-wallet", "key-switch-device"] }
 
 [dev-dependencies]
 getrandom = "0.3"
