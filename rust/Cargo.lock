@@ -576,6 +576,7 @@ dependencies = [
  "subtle",
  "zakura-note-encryption 8.0.0-alpha.2",
  "zakura-orchard 8.0.0-alpha.2",
+ "zakura-pasta-curves 8.0.0-alpha.2",
  "zcash_address",
  "zcash_protocol",
  "zeroize",

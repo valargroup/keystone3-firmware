@@ -8,6 +8,9 @@ description = "The Keystone side of the hardware wallet key switch: its W375 Bon
 # The key commitment, its trapdoor and the Bonsai key's derivation from `sk`, without the
 # prover. The circuit pins live in the workspace's [patch.crates-io].
 orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.2", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet"] }
+# Only for its feature, which `zcash_vendor` sets on `pasta_curves` too. Inlined field
+# arithmetic outgrows the device's instruction cache, and made unlocking 25 s slower.
+zakura-pasta-curves = { version = "=8.0.0-alpha.2", default-features = false, features = ["uninline-portable"] }
 # The W375 signer, at the rev with `SigningKey::from_seed_and_top_leaves`.
 bonsai = { package = "zpq-blake2-160", version = "=0.4.0", default-features = false, features = ["sign", "v2"] }
 blake2b_simd = { workspace = true }
