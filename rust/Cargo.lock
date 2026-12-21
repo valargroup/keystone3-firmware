@@ -418,7 +418,7 @@ dependencies = [
  "app_utils",
  "bcs",
  "bitcoin",
- "blake2",
+ "blake2 0.10.6",
  "hex",
  "keystore",
  "rust_tools",
@@ -831,6 +831,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "blake2"
+version = "0.11.0-pre.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6dbf347378982186052c47f25f33fc1a6eb439ee840d778eb3ec132e304379d"
+dependencies = [
+ "digest 0.11.0-pre.9",
 ]
 
 [[package]]
@@ -1366,7 +1375,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.1",
  "proptest",
  "serde_core",
 ]
@@ -2621,7 +2630,7 @@ dependencies = [
 [[package]]
 name = "hw_demo"
 version = "0.0.0"
-source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=e9a35573f91ffcfeef6bd17908e38e060b66805f#e9a35573f91ffcfeef6bd17908e38e060b66805f"
+source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=27cb9ff0acad625f41bdff2f385e02f4c398277f#27cb9ff0acad625f41bdff2f385e02f4c398277f"
 dependencies = [
  "blake2b_simd",
  "getrandom 0.2.16",
@@ -3507,7 +3516,7 @@ dependencies = [
 [[package]]
 name = "orchard"
 version = "0.17.0-pre.0"
-source = "git+https://github.com/valargroup/orchard.git?rev=e89951f65f6344557e4f1f81a9e8647735921d82#e89951f65f6344557e4f1f81a9e8647735921d82"
+source = "git+https://github.com/valargroup/orchard.git?rev=12465a8bc1c0bf4783f65f19967c9eeedc8db892#12465a8bc1c0bf4783f65f19967c9eeedc8db892"
 dependencies = [
  "aes 0.9.3",
  "bitvec",
@@ -6547,10 +6556,9 @@ dependencies = [
 [[package]]
 name = "zpq-blake2-160"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07ca987b8fa532bd7443a30e8fd5043617cf4ccbb2111ecf0e9137f13d100308"
+source = "git+https://github.com/valargroup/bonsai.git?rev=1086ce1bce531af681a48900fc3986aa488c97b2#1086ce1bce531af681a48900fc3986aa488c97b2"
 dependencies = [
- "blake2",
+ "blake2 0.11.0-pre.4",
  "zeroize",
 ]
 

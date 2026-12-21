@@ -54,7 +54,7 @@ app_xrp = { path = "apps/xrp" }
 app_zcash = { path = "apps/zcash", default-features = false}
 app_zcash_bonsai = { path = "apps/zcash_bonsai" }
 # The hardware wallet key switch demo, for simulator builds only.
-hw_demo = { git = "https://github.com/chainapsis/vizor-wallet.git", rev = "e9a35573f91ffcfeef6bd17908e38e060b66805f" }
+hw_demo = { git = "https://github.com/chainapsis/vizor-wallet.git", rev = "27cb9ff0acad625f41bdff2f385e02f4c398277f" }
 app_monero = { path = "apps/monero" }
 app_iota = { path = "apps/iota" }
 app_babylon = { path = "apps/babylon" }
@@ -132,7 +132,10 @@ zeroize = { version = "1.8.2", default-features = false }
 # them from a branch that adds it.
 [patch.crates-io]
 # The key switch demo's circuits, as Vizor pins them.
-orchard = { git = "https://github.com/valargroup/orchard.git", rev = "e89951f65f6344557e4f1f81a9e8647735921d82" }
+orchard = { git = "https://github.com/valargroup/orchard.git", rev = "12465a8bc1c0bf4783f65f19967c9eeedc8db892" }
+# Its Bonsai v2 (W375) signer: Vizor's pin rebuilt on blake2 0.11.0-pre.4, since
+# bip32 holds digest at 0.11.0-pre.9. v1 is unchanged from 0.4.0.
+zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai.git", rev = "1086ce1bce531af681a48900fc3986aa488c97b2" }
 f4jumble = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 pczt = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 zcash_address = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
