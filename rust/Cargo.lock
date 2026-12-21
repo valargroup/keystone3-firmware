@@ -327,6 +327,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_hw_demo_prover"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "ff 0.14.0",
+ "group 0.14.0",
+ "hashbrown 0.15.4",
+ "hw_demo_halo2_gadgets",
+ "hw_demo_halo2_proofs",
+ "orchard 0.17.0-pre.0",
+ "pasta_curves",
+ "postcard",
+ "ruzstd",
+ "serde",
+]
+
+[[package]]
 name = "app_iota"
 version = "0.1.0"
 dependencies = [
@@ -2174,6 +2191,12 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "foldhash"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -2541,6 +2564,9 @@ name = "hashbrown"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5971ac85611da7067dbfcabef3c70ebb5606018acd9e2a3903a0da507521e0d5"
+dependencies = [
+ "foldhash 0.1.5",
+]
 
 [[package]]
 name = "hashbrown"
@@ -2550,7 +2576,7 @@ checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash",
+ "foldhash 0.2.0",
 ]
 
 [[package]]
@@ -2630,7 +2656,7 @@ dependencies = [
 [[package]]
 name = "hw_demo"
 version = "0.0.0"
-source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=242f137428ae2613bb68779b1b301f79d920f833#242f137428ae2613bb68779b1b301f79d920f833"
+source = "git+https://github.com/chainapsis/vizor-wallet.git?rev=90e4387aa553af116a200a4067f7c21de1d6cefc#90e4387aa553af116a200a4067f7c21de1d6cefc"
 dependencies = [
  "blake2b_simd",
  "getrandom 0.2.16",
@@ -2643,6 +2669,35 @@ dependencies = [
  "zcash_note_encryption",
  "zip32 0.3.0",
  "zpq-blake2-160",
+]
+
+[[package]]
+name = "hw_demo_halo2_gadgets"
+version = "0.0.0"
+dependencies = [
+ "arrayvec",
+ "bitvec",
+ "blake2b_simd",
+ "ff 0.14.0",
+ "group 0.14.0",
+ "hashbrown 0.15.4",
+ "hw_demo_halo2_proofs",
+ "num-bigint 0.4.6",
+ "pasta_curves",
+ "sinsemilla",
+ "spin",
+ "uint",
+]
+
+[[package]]
+name = "hw_demo_halo2_proofs"
+version = "0.0.0"
+dependencies = [
+ "ff 0.14.0",
+ "group 0.14.0",
+ "hashbrown 0.15.4",
+ "pasta_curves",
+ "spin",
 ]
 
 [[package]]
@@ -2993,7 +3048,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07033963ba89ebaf1584d767badaa2e8fcec21aedea6b8c0346d487d49c28667"
 dependencies = [
  "cfg-if",
- "windows-targets 0.48.5",
+ "windows-targets 0.53.2",
 ]
 
 [[package]]
@@ -3516,7 +3571,7 @@ dependencies = [
 [[package]]
 name = "orchard"
 version = "0.17.0-pre.0"
-source = "git+https://github.com/valargroup/orchard.git?rev=a58d5814b3c3f33778800367aec9257506a79331#a58d5814b3c3f33778800367aec9257506a79331"
+source = "git+https://github.com/valargroup/orchard.git?rev=ec2b3279cd99aef194917ceea762c1f5b4ba1fba#ec2b3279cd99aef194917ceea762c1f5b4ba1fba"
 dependencies = [
  "aes 0.9.3",
  "bitvec",
@@ -3604,9 +3659,11 @@ dependencies = [
  "blake2b_simd",
  "ff 0.14.0",
  "group 0.14.0",
+ "hex",
  "lazy_static",
  "maybe-rayon",
  "rand 0.10.3",
+ "serde",
  "static_assertions",
  "subtle",
  "zeroize",
@@ -4363,6 +4420,7 @@ dependencies = [
  "app_cardano",
  "app_cosmos",
  "app_ethereum",
+ "app_hw_demo_prover",
  "app_iota",
  "app_monero",
  "app_near",
@@ -4500,6 +4558,12 @@ dependencies = [
  "tempfile",
  "wait-timeout",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
 
 [[package]]
 name = "rxing"

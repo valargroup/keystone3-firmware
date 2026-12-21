@@ -53,6 +53,7 @@ set(TASKS
     src/tasks/log_task.c
     src/tasks/data_parser_task.c
     src/tasks/fetch_sensitive_data_task.c
+    src/tasks/hw_demo_prover_task.c
     src/tasks/cmd_task.c
     src/tasks/mpu_sandbox_task.c
     src/tasks/mpu_sandbox_runtime.c

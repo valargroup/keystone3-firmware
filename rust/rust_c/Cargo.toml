@@ -63,6 +63,7 @@ app_ton = { workspace = true, optional = true }
 app_zcash = { workspace = true, optional = true }
 app_zcash_bonsai = { workspace = true, optional = true }
 hw_demo = { workspace = true, optional = true }
+app_hw_demo_prover = { workspace = true, optional = true }
 spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex"], optional = true }
 app_monero = { workspace = true, optional = true }
 app_avalanche = { workspace = true, optional = true }
@@ -94,9 +95,9 @@ xrp = ["dep:app_xrp"]
 zcash = ["dep:app_zcash", "dep:postcard", "dep:zcash_vendor"]
 zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk", "dep:app_zcash_bonsai"]
-# The hardware wallet key switch demo: pairing and payments. A key switch needs its
-# prover, which needs std, so only the simulator adds that.
-hw-demo = ["zcash_cypherpunk", "dep:hw_demo", "dep:spin"]
+# The hardware wallet key switch demo: pairing, the key switch and payments. The device
+# proves the key switch with app_hw_demo_prover; the simulator uses orchard's std prover.
+hw-demo = ["zcash_cypherpunk", "dep:hw_demo", "dep:spin", "dep:app_hw_demo_prover"]
 hw-demo-prover = ["hw-demo", "hw_demo/std"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]

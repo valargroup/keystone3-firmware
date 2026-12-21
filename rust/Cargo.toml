@@ -19,6 +19,9 @@ members = [
     "apps/xrp",
     "apps/zcash",
     "apps/zcash_bonsai",
+    "apps/hw_demo_prover",
+    "apps/hw_demo_prover/halo2_gadgets",
+    "apps/hw_demo_prover/halo2_proofs",
     "apps/avalanche",
     "apps/iota",
     "apps/babylon",
@@ -53,8 +56,10 @@ app_wallets = { path = "apps/wallets" }
 app_xrp = { path = "apps/xrp" }
 app_zcash = { path = "apps/zcash", default-features = false}
 app_zcash_bonsai = { path = "apps/zcash_bonsai" }
-# The hardware wallet key switch demo, for simulator builds only.
-hw_demo = { git = "https://github.com/chainapsis/vizor-wallet.git", rev = "242f137428ae2613bb68779b1b301f79d920f833", default-features = false }
+# The hardware wallet key switch demo, in debug cypherpunk and simulator builds, and the
+# Keystone's prover for its key switch.
+hw_demo = { git = "https://github.com/chainapsis/vizor-wallet.git", rev = "90e4387aa553af116a200a4067f7c21de1d6cefc", default-features = false }
+app_hw_demo_prover = { path = "apps/hw_demo_prover" }
 app_monero = { path = "apps/monero" }
 app_iota = { path = "apps/iota" }
 app_babylon = { path = "apps/babylon" }
@@ -132,7 +137,7 @@ zeroize = { version = "1.8.2", default-features = false }
 # them from a branch that adds it.
 [patch.crates-io]
 # The key switch demo's circuits, as Vizor pins them.
-orchard = { git = "https://github.com/valargroup/orchard.git", rev = "a58d5814b3c3f33778800367aec9257506a79331" }
+orchard = { git = "https://github.com/valargroup/orchard.git", rev = "ec2b3279cd99aef194917ceea762c1f5b4ba1fba" }
 # Its Bonsai v2 (W375) signer: Vizor's pin rebuilt on blake2 0.11.0-pre.4, since
 # bip32 holds digest at 0.11.0-pre.9. v1 is unchanged from 0.4.0.
 zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai.git", rev = "1086ce1bce531af681a48900fc3986aa488c97b2" }

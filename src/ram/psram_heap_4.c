@@ -240,6 +240,23 @@ size_t PsramGetMinimumEverFreeHeapSize(void)
     return xMinimumEverFreeBytesRemaining;
 }
 
+/// The largest block PsramMalloc can return now. The hw key switch demo's prover sizes its
+/// row-image cache by it.
+size_t PsramGetLargestFreeBlockSize(void)
+{
+    size_t largest = 0;
+    vTaskSuspendAll();
+    if (pxEnd != NULL) {
+        for (BlockLink_t *block = xStart.pxNextFreeBlock; block != pxEnd; block = block->pxNextFreeBlock) {
+            if (block->xBlockSize > largest) {
+                largest = block->xBlockSize;
+            }
+        }
+    }
+    (void) xTaskResumeAll();
+    return largest > xHeapStructSize ? largest - xHeapStructSize : 0;
+}
+
 size_t PsramGetTotalSize(void)
 {
     return GetPsramTotalSize();
