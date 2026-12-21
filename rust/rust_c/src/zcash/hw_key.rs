@@ -22,6 +22,8 @@ use zcash_vendor::{
     zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::consensus::MainNetwork,
 };
 
+mod prover;
+
 #[cfg(not(test))]
 unsafe extern "C" {
     /// `k` then `r` of the current account's key, or null when unlock didn't open its record.
@@ -121,23 +123,22 @@ pub(super) fn check(
             "hardware wallet key requests are only supported over QR",
         ));
     }
-    if account != 0 || !paired() {
-        return Err(refused(
-            "only Zcash account 0 of a 24-word wallet has a hardware wallet key",
-        ));
-    }
-    let fvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
+    let pairing = pairing().filter(|_| account == 0).ok_or_else(|| {
+        refused("only Zcash account 0 of a 24-word wallet has a hardware wallet key")
+    })?;
+    let keys = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
         .ok()
         .and_then(|ufvk| ufvk.orchard().map(|fvk| fvk.to_bytes()))
-        .and_then(|fvk| Keys::new(&fvk))
+        .and_then(|fvk| Keys::new(&fvk, &pairing))
         .ok_or_else(|| refused("the account has no Orchard viewing key"))?;
-    review::check(&fvk, data).map_err(refused)
+    review::check(&keys, data).map_err(refused)
 }
 
-/// The request in the form of the Zcash transaction screen. A payment lists the notes it
-/// spends and every output under Ironwood. Pairing says what it shares.
+/// The request in the form of the Zcash transaction screen. A transaction lists the notes
+/// it spends and every output under Ironwood, and a key switch first says what it does.
+/// Pairing says what it shares.
 pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError> {
-    let review = match check(data, ufvk, 0, false)? {
+    let (review, notice) = match check(data, ufvk, 0, false)? {
         Checked::Export => {
             let mut display = DisplayPczt::from(&ParsedPczt::new(
                 None,
@@ -154,7 +155,14 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
             );
             return Ok(display);
         }
-        Checked::Payment(review) => review,
+        Checked::KeySwitch(review) => (
+            review,
+            Some(
+                "Switch the wallet's spending key to this device's hardware wallet key. After \
+                 the switch, every payment from the wallet needs this device to sign it.",
+            ),
+        ),
+        Checked::Payment(review) => (review, None),
     };
     let from = review
         .inputs
@@ -186,18 +194,23 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
         .filter(|output| !output.change)
         .try_fold(0u64, |sum, output| sum.checked_add(output.value))
         .ok_or_else(|| refused("the payment's outputs overflow"))?;
-    Ok(DisplayPczt::from(&ParsedPczt::new(
+    let mut display = DisplayPczt::from(&ParsedPczt::new(
         None,
         None,
         Some(ParsedOrchard::new(from, to)),
         zec(sent),
         zec(review.fee),
         false,
-    )))
+    ));
+    if let Some(notice) = notice {
+        display.hw_key_notice = convert_c_char(notice.into());
+    }
+    Ok(display)
 }
 
 /// Checks the request again with `seed` and answers it. Restores the W375 key from the
-/// stored record, or rebuilds it and stores the new record when the stored one fails.
+/// stored record, or rebuilds it and stores the new record when the stored one fails. A key
+/// switch's proof takes about two minutes.
 pub(super) fn sign(
     data: &[u8],
     account: u32,
@@ -213,7 +226,7 @@ pub(super) fn sign(
     let mut stored = vec![0; RECORD_BYTES];
     // A record that can't be read stays zero, which fails its check and is rebuilt.
     read_record(&mut stored);
-    let answer = review::answer(&secrets, &stored, data);
+    let answer = review::answer(&secrets, &stored, data, prover::prove);
     if let Some(rebuilt) = answer.rebuilt {
         // A failed write only costs the next unlock a rebuild.
         write_record(&rebuilt.bytes);
@@ -221,12 +234,16 @@ pub(super) fn sign(
     answer.response.map_err(refused)
 }
 
-/// Whether unlock opened the current account's record.
-fn paired() -> bool {
+/// `k` then `r` of the current account's key, once unlock opened its record.
+fn pairing() -> Option<[u8; PAIRING_BYTES]> {
     #[cfg(not(test))]
-    return unsafe { !GetCurrentAccountZcashHwKeyPairing().is_null() };
+    // SAFETY: a non-null pairing points at the `PAIRING_BYTES` the C side keeps from unlock.
+    return unsafe {
+        let pairing = GetCurrentAccountZcashHwKeyPairing();
+        (!pairing.is_null()).then(|| *pairing.cast::<[u8; PAIRING_BYTES]>())
+    };
     #[cfg(test)]
-    true
+    None
 }
 
 /// Reads the current account's stored record into `record`.

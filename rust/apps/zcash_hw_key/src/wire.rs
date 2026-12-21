@@ -21,6 +21,8 @@ const VERSION: u8 = 3;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
+const KEY_SWITCH_REQUEST: u8 = 3;
+const KEY_SWITCH_RESPONSE: u8 = 4;
 const PAYMENT_REQUEST: u8 = 5;
 const PAYMENT_RESPONSE: u8 = 6;
 
@@ -40,6 +42,13 @@ pub struct Notes {
 pub enum Request {
     /// Share the viewing key, the trapdoor `r` and the Bonsai public key.
     Export,
+    /// Authorize a key switch.
+    KeySwitch {
+        /// Its v7 encoding before its proofs are in.
+        transaction: Vec<u8>,
+        /// Each JoinSplit's notes, in the transaction's order.
+        notes: Vec<Notes>,
+    },
     /// Sign a payment.
     Payment {
         /// Its v7 encoding before the JoinSplit proofs are in.
@@ -61,6 +70,11 @@ pub enum Response {
         /// The Bonsai public key.
         public_key: Vec<u8>,
     },
+    /// The key switch authorization proof, signing the key switch's SigHash.
+    KeySwitch {
+        /// orchard's `KeySwitchAuthProof` bytes.
+        auth_proof: Vec<u8>,
+    },
     /// The Bonsai public key and its signature over SigHash.
     Payment {
         /// The Bonsai public key.
@@ -76,6 +90,10 @@ impl Request {
         let mut reader = Reader::new(bytes)?;
         let request = match reader.byte()? {
             EXPORT_REQUEST => Request::Export,
+            KEY_SWITCH_REQUEST => Request::KeySwitch {
+                transaction: reader.bytes()?.to_vec(),
+                notes: reader.notes()?,
+            },
             PAYMENT_REQUEST => Request::Payment {
                 transaction: reader.bytes()?.to_vec(),
                 notes: reader.notes()?,
@@ -102,6 +120,10 @@ impl Response {
                 out.extend_from_slice(fvk);
                 out.extend_from_slice(trapdoor);
                 put_bytes(&mut out, public_key);
+            }
+            Response::KeySwitch { auth_proof } => {
+                out.push(KEY_SWITCH_RESPONSE);
+                put_bytes(&mut out, auth_proof);
             }
             Response::Payment {
                 public_key,
@@ -247,26 +269,35 @@ pub(crate) mod tests {
         out.push(VERSION);
         match request {
             Request::Export => out.push(EXPORT_REQUEST),
+            Request::KeySwitch { transaction, notes } => {
+                out.push(KEY_SWITCH_REQUEST);
+                put_transaction(&mut out, transaction, notes);
+            }
             Request::Payment { transaction, notes } => {
                 out.push(PAYMENT_REQUEST);
-                put_bytes(&mut out, transaction);
-                out.push(notes.len() as u8);
-                for notes in notes {
-                    for note in &notes.inputs {
-                        out.extend_from_slice(&note.recipient().to_raw_address_bytes());
-                        out.extend_from_slice(&note.value().inner().to_le_bytes());
-                        out.extend_from_slice(&note.rho().to_bytes());
-                        out.extend_from_slice(note.rseed().as_bytes());
-                    }
-                    for (address, value, rseed) in &notes.outputs {
-                        out.extend_from_slice(&address.to_raw_address_bytes());
-                        out.extend_from_slice(&value.to_le_bytes());
-                        out.extend_from_slice(rseed);
-                    }
-                }
+                put_transaction(&mut out, transaction, notes);
             }
         }
         out
+    }
+
+    /// Writes the transaction, then the count and each JoinSplit's notes.
+    fn put_transaction(out: &mut Vec<u8>, transaction: &[u8], notes: &[Notes]) {
+        put_bytes(out, transaction);
+        out.push(notes.len() as u8);
+        for notes in notes {
+            for note in &notes.inputs {
+                out.extend_from_slice(&note.recipient().to_raw_address_bytes());
+                out.extend_from_slice(&note.value().inner().to_le_bytes());
+                out.extend_from_slice(&note.rho().to_bytes());
+                out.extend_from_slice(note.rseed().as_bytes());
+            }
+            for (address, value, rseed) in &notes.outputs {
+                out.extend_from_slice(&address.to_raw_address_bytes());
+                out.extend_from_slice(&value.to_le_bytes());
+                out.extend_from_slice(rseed);
+            }
+        }
     }
 
     /// The export request is the header and its type, and anything after a request is

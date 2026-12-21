@@ -6,8 +6,11 @@
 use alloc::{format, string::String, vec, vec::Vec};
 
 use orchard::{
-    hardware_wallet::{JoinSplitWitness, TreePath, BONSAI_V2},
-    keys::{FullViewingKey, Scope},
+    hardware_wallet::{
+        JoinSplitWitness, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, TreePath,
+        BONSAI_V2,
+    },
+    keys::{FullViewingKey, Scope, SpendingKey},
     Address,
 };
 use zcash_address::unified::{self, Encoding};
@@ -17,21 +20,32 @@ use crate::{
     signing_key,
     tx::{JoinSplit, Transaction},
     wire::{Notes, Request, Response},
-    Rebuilt, Secrets,
+    Rebuilt, Secrets, PAIRING_BYTES,
 };
 
-/// What the device checks a request against: the account's viewing key, as the UFVK it
-/// keeps from unlock holds it.
+/// What the device checks a request against: the account's viewing key, and `k` and `r`
+/// of its hardware wallet key.
 pub struct Keys {
     fvk: FullViewingKey,
+    key_digest: KeyCommitmentExtra,
+    trapdoor: KeyCommitmentTrapdoor,
 }
 
 impl Keys {
-    /// From the 96 bytes of the account's Orchard viewing key.
-    pub fn new(fvk: &[u8; 96]) -> Option<Self> {
+    /// From what the device keeps from unlock: the account's Orchard viewing key, as its
+    /// UFVK holds it, and the pairing values `k` then `r`.
+    pub fn new(fvk: &[u8; 96], pairing: &[u8; PAIRING_BYTES]) -> Option<Self> {
+        let (key_digest, trapdoor) = pairing.split_at(32);
         Some(Self {
             fvk: FullViewingKey::from_bytes(fvk)?,
+            key_digest: KeyCommitmentExtra::from_bytes(key_digest.try_into().ok()?),
+            trapdoor: KeyCommitmentTrapdoor::from_bytes(trapdoor.try_into().ok()?),
         })
+    }
+
+    /// The key commitment C that this device's key switch registers.
+    fn commitment(&self) -> [u8; 64] {
+        KeyCommitment::derive(&self.fvk, &self.key_digest, &self.trapdoor).to_bytes()
     }
 }
 
@@ -39,11 +53,13 @@ impl Keys {
 pub enum Checked {
     /// Pairing: share the viewing key, `r` and the Bonsai public key.
     Export,
+    /// A key switch that registers this device's key commitment, to prove.
+    KeySwitch(Review),
     /// A payment to sign.
     Payment(Review),
 }
 
-/// A payment as the device shows it before it signs.
+/// A transaction as the device shows it before it answers.
 pub struct Review {
     /// The value of each note it spends, all the wallet's.
     pub inputs: Vec<u64>,
@@ -66,12 +82,16 @@ pub struct ReviewedOutput {
     pub mine: bool,
 }
 
-/// Checks `request` against `keys`, and reviews a payment.
+/// Checks `request` against `keys`, and reviews its transaction. Refuses a key switch that
+/// registers any key commitment but this device's.
 pub fn check(keys: &Keys, request: &[u8]) -> Result<Checked, String> {
     match Request::decode(request)? {
         Request::Export => Ok(Checked::Export),
+        Request::KeySwitch { transaction, notes } => {
+            review(keys, &transaction, &notes, Some(keys.commitment())).map(Checked::KeySwitch)
+        }
         Request::Payment { transaction, notes } => {
-            payment(keys, &transaction, &notes).map(Checked::Payment)
+            review(keys, &transaction, &notes, None).map(Checked::Payment)
         }
     }
 }
@@ -85,19 +105,43 @@ pub struct Answer {
 }
 
 /// Checks `request` again with the keys from `secrets` and the record in `stored`, and
-/// answers it: the keys for pairing, or a signature over the payment's SigHash. The W375
-/// key is restored from the record, or rebuilt when the record fails, for this answer only.
-pub fn answer(secrets: &Secrets, stored: &[u8], request: &[u8]) -> Answer {
+/// answers it: the keys for pairing, the authorization proof from `prove` for a key switch,
+/// or a signature over a payment's SigHash. The W375 key is restored from the record, or
+/// rebuilt when the record fails, for this answer only.
+///
+/// `prove` makes orchard's key switch authorization proof for `sk`, `k` and `r`, signing
+/// the SigHash, as `KeySwitchAuthKey::prove` does.
+pub fn answer(
+    secrets: &Secrets,
+    stored: &[u8],
+    request: &[u8],
+    prove: impl FnOnce(
+        &SpendingKey,
+        &KeyCommitmentExtra,
+        &KeyCommitmentTrapdoor,
+        &[u8; 32],
+    ) -> Result<Vec<u8>, String>,
+) -> Answer {
     let (key, rebuilt) = signing_key(secrets, stored);
     let public_key = key.public_key();
     let keys = Keys {
         fvk: FullViewingKey::from(secrets.spending_key()),
+        key_digest: BONSAI_V2.key_digest(&public_key),
+        trapdoor: secrets.device().trapdoor,
     };
     let response = check(&keys, request).and_then(|checked| match checked {
         Checked::Export => Ok(Response::Export {
             fvk: keys.fvk.to_bytes(),
-            trapdoor: secrets.device().trapdoor.to_bytes(),
+            trapdoor: keys.trapdoor.to_bytes(),
             public_key: public_key.to_vec(),
+        }),
+        Checked::KeySwitch(review) => Ok(Response::KeySwitch {
+            auth_proof: prove(
+                secrets.spending_key(),
+                &keys.key_digest,
+                &keys.trapdoor,
+                &review.sighash,
+            )?,
         }),
         Checked::Payment(review) => Ok(Response::Payment {
             public_key: public_key.to_vec(),
@@ -113,11 +157,25 @@ pub fn answer(secrets: &Secrets, stored: &[u8], request: &[u8]) -> Answer {
     }
 }
 
-/// Parses the payment, checks each JoinSplit against its notes and computes the SigHash.
-/// Refuses an input that isn't the wallet's, a JoinSplit that isn't the one its notes make,
-/// a note spent twice, JoinSplits that add value to the pool and a fee they don't release.
-fn payment(keys: &Keys, transaction: &[u8], notes: &[Notes]) -> Result<Review, String> {
+/// Parses the transaction, checks each JoinSplit against its notes and computes the
+/// SigHash. Refuses a key commitment other than `commitment`, the one a key switch must
+/// register (none for a payment), an input that isn't the wallet's, a JoinSplit that isn't
+/// the one its notes make, a note spent twice, JoinSplits that add value to the pool and a
+/// fee they don't release.
+fn review(
+    keys: &Keys,
+    transaction: &[u8],
+    notes: &[Notes],
+    commitment: Option<[u8; 64]>,
+) -> Result<Review, String> {
     let transaction = Transaction::parse(transaction)?;
+    if transaction.commitment != commitment {
+        return Err(match commitment {
+            Some(_) => "the key switch doesn't register this device's key commitment",
+            None => "a payment can't register a key commitment",
+        }
+        .into());
+    }
     if notes.len() != transaction.joinsplits.len() {
         return Err("the notes are not for the transaction's JoinSplits".into());
     }
@@ -184,6 +242,8 @@ fn address(address: &Address) -> String {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::{wire::tests::encode, Record};
     use orchard::{
@@ -192,6 +252,7 @@ mod tests {
         value::NoteValue,
         Note, NoteVersion,
     };
+    use std::sync::OnceLock;
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
     fn fvk(byte: u8) -> FullViewingKey {
@@ -251,6 +312,7 @@ mod tests {
             .sum();
         Transaction {
             expiry_height: 1_000,
+            commitment: None,
             fee: released.max(0) as u64,
             joinsplits,
             anchor: [1; 32],
@@ -262,9 +324,30 @@ mod tests {
         encode(&Request::Payment { transaction, notes })
     }
 
+    /// Wallet 7's secrets, its key's record and the stored bytes, built once.
+    fn device() -> &'static (Secrets, Record, Vec<u8>) {
+        static DEVICE: OnceLock<(Secrets, Record, Vec<u8>)> = OnceLock::new();
+        DEVICE.get_or_init(|| {
+            let secrets = Secrets::from_seed(&[7; 32]).unwrap();
+            let (record, stored) = Record::create(&secrets);
+            (secrets, record, stored)
+        })
+    }
+
     /// The keys the device keeps from unlock for wallet 7.
     fn unlocked() -> Keys {
-        Keys::new(&fvk(7).to_bytes()).unwrap()
+        let (secrets, record, _) = device();
+        Keys::new(&fvk(7).to_bytes(), &record.pairing(secrets)).unwrap()
+    }
+
+    /// A prover for answers that make no proof.
+    fn no_prover(
+        _: &SpendingKey,
+        _: &KeyCommitmentExtra,
+        _: &KeyCommitmentTrapdoor,
+        _: &[u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        unreachable!("only a key switch proves")
     }
 
     /// Splits a response into its type and its length-prefixed fields.
@@ -311,9 +394,8 @@ mod tests {
             "a989c6ac5038cd3735697311994c34cc8bf81fa3f14f60b4e4d4c6823526a473"
         );
 
-        let secrets = Secrets::from_seed(&[7; 32]).unwrap();
-        let (record, stored) = Record::create(&secrets);
-        let answer = answer(&secrets, &stored, &request);
+        let (secrets, record, stored) = device();
+        let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
         let (kind, fields) = fields(&response);
@@ -331,19 +413,98 @@ mod tests {
     /// Pairing hands over the viewing key, `r` and the public key whose digest is `k`.
     #[test]
     fn pairing_shares_the_keys_for_the_commitment() {
-        let secrets = Secrets::from_seed(&[7; 32]).unwrap();
-        let (record, stored) = Record::create(&secrets);
+        let (secrets, record, stored) = device();
         let request = encode(&Request::Export);
-        let pairing = record.pairing(&secrets);
+        let pairing = record.pairing(secrets);
         assert!(matches!(check(&unlocked(), &request), Ok(Checked::Export)));
 
-        let response = answer(&secrets, &stored, &request).response.unwrap();
+        let response = answer(secrets, stored, &request, no_prover)
+            .response
+            .unwrap();
         assert_eq!(response[5], 2);
         assert_eq!(response[6..102], fvk(7).to_bytes());
         assert_eq!(response[102..134], pairing[32..]);
         let rest = [&response[..6], &response[134..]].concat();
         let (_, public_key) = fields(&rest);
         assert_eq!(public_key[0], record.public_key());
+    }
+
+    /// A key switch that registers this device's C is shown like a payment and proved over
+    /// its SigHash with this device's `sk`, `k` and `r`. One that registers any other C, or
+    /// none, is refused before the device proves anything, as is a payment that registers C.
+    #[test]
+    fn a_key_switch_registers_only_this_devices_commitment() {
+        let (secrets, record, stored) = device();
+        let keys = unlocked();
+        let key_switch = |commitment| {
+            let mut transaction = unsigned(&[draft(1)]);
+            transaction.commitment = commitment;
+            transaction.encode()
+        };
+        let own = key_switch(Some(keys.commitment()));
+        // The Vizor key switch demo's wallet encodes the same key switch to these bytes.
+        let digest = blake2b_simd::Params::new().hash_length(32).hash(&own);
+        assert_eq!(
+            hex::encode(digest.as_bytes()),
+            "8d5bdd0be1047d5275dcbbdc70be2de71f234b24340112fcd3fd56b3f8bda497"
+        );
+        let request = |transaction| {
+            encode(&Request::KeySwitch {
+                transaction,
+                notes: vec![draft(1)],
+            })
+        };
+        let Ok(Checked::KeySwitch(review)) = check(&keys, &request(own.clone())) else {
+            panic!("not a key switch");
+        };
+        assert_eq!(review.fee, 10_000);
+        // The demo computes this for the same transaction and C.
+        assert_eq!(
+            hex::encode(review.sighash),
+            "db1669f125f32e8afad366c07ae2dc3fd1b7aec413aa797bfc9dcfc4d13375e7"
+        );
+
+        let mut proved = None;
+        let answered = answer(
+            secrets,
+            stored,
+            &request(own.clone()),
+            |sk, k, r, sighash| {
+                proved = Some((*sk.to_bytes(), k.to_bytes(), r.to_bytes(), *sighash));
+                Ok(vec![0xaa; 3])
+            },
+        );
+        assert_eq!(
+            proved,
+            Some((
+                *secrets.spending_key().to_bytes(),
+                record.key_digest().to_bytes(),
+                record.pairing(secrets)[32..].try_into().unwrap(),
+                review.sighash,
+            ))
+        );
+        let response = answered.response.unwrap();
+        assert_eq!(fields(&response), (4, vec![&[0xaa; 3][..]]));
+
+        // The C of another `k`: a key switch to a key this device doesn't hold.
+        let mut theirs = record.pairing(secrets);
+        theirs[0] ^= 1;
+        let other = Keys::new(&fvk(7).to_bytes(), &theirs).unwrap().commitment();
+        let refused = "the key switch doesn't register this device's key commitment";
+        for transaction in [key_switch(Some(other)), key_switch(None)] {
+            assert_eq!(
+                check(&keys, &request(transaction.clone())).err().as_deref(),
+                Some(refused)
+            );
+            let answered = answer(secrets, stored, &request(transaction), no_prover);
+            assert_eq!(answered.response.err().as_deref(), Some(refused));
+        }
+        assert_eq!(
+            check(&keys, &payment_request(own, vec![draft(1)]))
+                .err()
+                .as_deref(),
+            Some("a payment can't register a key commitment")
+        );
     }
 
     /// The device refuses a payment it can't account for, so it signs nothing for it.
@@ -401,7 +562,11 @@ mod tests {
                 vec![draft(1)],
                 "the transaction isn't in its one encoding",
             ),
-            (software, vec![draft(1)], "not a hardware wallet payment"),
+            (
+                software,
+                vec![draft(1)],
+                "not a hardware wallet transaction",
+            ),
         ] {
             let refused = check(&unlocked(), &payment_request(transaction, notes));
             assert_eq!(refused.err().as_deref(), Some(why));

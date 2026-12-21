@@ -27,6 +27,8 @@ const JOINSPLIT_BUNDLE: (u64, u64) = (4, 3);
 const FEE_BUNDLE: (u64, u64) = (5, 0);
 /// The bundle's flags byte for a payment: bit 0 marks the hardware wallet statements.
 const PAYMENT_FLAGS: u8 = 1;
+/// The flags byte for a key switch: bit 1 marks the key commitment it registers.
+const KEY_SWITCH_FLAGS: u8 = 3;
 /// The v7 header word: the version with the overwintered bit.
 const HEADER: u32 = 7 | 1 << 31;
 /// The v7 version group id.
@@ -85,11 +87,13 @@ impl JoinSplit {
     }
 }
 
-/// A v7 payment with one JoinSplit bundle and a fee, before its JoinSplit proofs are in.
+/// A v7 transaction with one JoinSplit bundle and a fee, before its proofs are in.
 #[derive(Debug)]
 pub(crate) struct Transaction {
     /// The last height it may be mined at.
     pub(crate) expiry_height: u32,
+    /// The key commitment C a key switch registers, or `None` for a payment.
+    pub(crate) commitment: Option<[u8; 64]>,
     /// The fee, which the JoinSplits' value balances pay.
     pub(crate) fee: u64,
     /// The JoinSplits' effects.
@@ -143,9 +147,11 @@ impl Transaction {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        if effecting.byte()? != PAYMENT_FLAGS {
-            return Err("not a hardware wallet payment".into());
-        }
+        let commitment = match effecting.byte()? {
+            PAYMENT_FLAGS => None,
+            KEY_SWITCH_FLAGS => Some(effecting.array()?),
+            _ => return Err("not a hardware wallet transaction".into()),
+        };
         joinsplits
             .iter()
             .try_fold(0i64, |sum, joinsplit| {
@@ -154,6 +160,7 @@ impl Transaction {
             .ok_or("the value balances overflow")?;
         let transaction = Self {
             expiry_height,
+            commitment,
             fee,
             joinsplits,
             anchor,
@@ -166,7 +173,8 @@ impl Transaction {
         Ok(transaction)
     }
 
-    /// The transaction's bytes before its JoinSplit proofs are in, as a v7 transaction.
+    /// The transaction's bytes before its JoinSplit proofs, and a key switch's authorization
+    /// proof, are in, as a v7 transaction.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(HEADER.to_le_bytes());
@@ -179,7 +187,12 @@ impl Transaction {
             out.extend(bundle_id(bundle));
             out.extend(value.to_le_bytes());
         }
-        for data in [self.effecting_data(), self.anchor.to_vec()] {
+        let mut authorizing = self.anchor.to_vec();
+        if self.commitment.is_some() {
+            // The authorization proof's length, while it's empty.
+            authorizing.push(0);
+        }
+        for data in [self.effecting_data(), authorizing] {
             out.extend(compact_size(1));
             out.extend(bundle_id(JOINSPLIT_BUNDLE));
             out.extend(compact_size(data.len() as u64));
@@ -188,7 +201,7 @@ impl Transaction {
         out
     }
 
-    /// The bundle's effecting data: the JoinSplits, then the flags.
+    /// The bundle's effecting data: the JoinSplits, then the flags and C.
     fn effecting_data(&self) -> Vec<u8> {
         let mut out = compact_size(self.joinsplits.len() as u64);
         for joinsplit in &self.joinsplits {
@@ -200,8 +213,16 @@ impl Transaction {
                 out.extend(&output.enc);
             }
         }
-        out.push(PAYMENT_FLAGS);
+        out.extend(self.flags_and_commitment());
         out
+    }
+
+    /// The flags byte, then C for a key switch.
+    fn flags_and_commitment(&self) -> Vec<u8> {
+        match &self.commitment {
+            Some(commitment) => [&[KEY_SWITCH_FLAGS][..], commitment].concat(),
+            None => vec![PAYMENT_FLAGS],
+        }
     }
 
     /// The transaction id: ZIP 248's `txid_digest`.
@@ -269,7 +290,7 @@ impl Transaction {
     }
 
     /// The bundle's effects digest, shaped like the Ironwood bundle's (ZIP 248 T.3.4): the
-    /// compact parts, the memos, the rest, then the flags.
+    /// compact parts, the memos, the rest, then the flags and C.
     fn effects_digest(&self) -> [u8; 32] {
         let (mut compact, mut memos, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for joinsplit in &self.joinsplits {
@@ -291,7 +312,7 @@ impl Transaction {
                 &hash(b"ZTxIdIrnJSplCHsh", &[&compact]),
                 &hash(b"ZTxIdIrnJSplMHsh", &[&memos]),
                 &hash(b"ZTxIdIrnJSplNHsh", &[&rest]),
-                &[PAYMENT_FLAGS],
+                &self.flags_and_commitment(),
             ],
         )
     }
