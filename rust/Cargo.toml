@@ -20,6 +20,9 @@ members = [
     "apps/zcash",
     "apps/zcash_bonsai",
     "apps/zcash_hw_key",
+    "apps/zcash_hw_key_prover",
+    "apps/zcash_hw_key_prover/halo2_gadgets",
+    "apps/zcash_hw_key_prover/halo2_proofs",
     "apps/avalanche",
     "apps/iota",
     "apps/babylon",
@@ -55,6 +58,7 @@ app_xrp = { path = "apps/xrp" }
 app_zcash = { path = "apps/zcash", default-features = false}
 app_zcash_bonsai = { path = "apps/zcash_bonsai" }
 app_zcash_hw_key = { path = "apps/zcash_hw_key" }
+app_zcash_hw_key_prover = { path = "apps/zcash_hw_key_prover" }
 app_monero = { path = "apps/monero" }
 app_iota = { path = "apps/iota" }
 app_babylon = { path = "apps/babylon" }
