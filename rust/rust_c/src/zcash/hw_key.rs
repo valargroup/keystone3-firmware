@@ -24,7 +24,8 @@ use zcash_vendor::{
 
 #[cfg(not(test))]
 unsafe extern "C" {
-    /// `k` then `r` of the current account's key, or null when unlock didn't open its record.
+    /// The public key then `r` of the current account's key, or null when unlock didn't open
+    /// its record.
     fn GetCurrentAccountZcashHwKeyPairing() -> *const u8;
     /// Reads the current account's stored record. Returns 0, or nonzero when it can't.
     fn ReadCurrentZcashHwKeyRecord(record: *mut u8, len: u32) -> i32;
@@ -32,16 +33,16 @@ unsafe extern "C" {
     fn WriteCurrentZcashHwKeyRecord(record: *const u8, len: u32) -> i32;
 }
 
-/// The record passed and `pairing` holds `k` then `r`.
+/// The record passed and `pairing` holds the public key then `r`.
 const OPENED: i32 = 0;
 /// A null pointer, a buffer of the wrong size, or a seed the device can't derive from.
 const UNUSABLE: i32 = -1;
 
 /// Checks the record in `record` against the account whose seed is `seed`. When it passes,
-/// writes `k` then the commitment trapdoor `r` to `pairing` and returns 0. Otherwise returns
-/// 1 when no record is stored, 2 when the record fails its MAC, or 3 when it passes its MAC
-/// but doesn't parse, and the caller builds a new one with `zcash_hw_key_build`. Returns -1
-/// when the seed or a buffer is unusable.
+/// writes the public key then the commitment trapdoor `r` to `pairing` and returns 0.
+/// Otherwise returns 1 when no record is stored, 2 when the record fails its MAC, or 3 when
+/// it passes its MAC but doesn't parse, and the caller builds a new one with
+/// `zcash_hw_key_build`. Returns -1 when the seed or a buffer is unusable.
 #[no_mangle]
 pub unsafe extern "C" fn zcash_hw_key_open(
     seed: PtrBytes,
@@ -74,8 +75,8 @@ pub unsafe extern "C" fn zcash_hw_key_open(
 }
 
 /// Builds the W375 key of the account whose seed is `seed`, which takes seconds, and writes
-/// the record to store to `record` and `k` then `r` to `pairing`. Returns 0, or -1 when the
-/// seed or a buffer is unusable.
+/// the record to store to `record` and the public key then `r` to `pairing`. Returns 0, or -1
+/// when the seed or a buffer is unusable.
 #[no_mangle]
 pub unsafe extern "C" fn zcash_hw_key_build(
     seed: PtrBytes,
