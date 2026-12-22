@@ -1,5 +1,5 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 4), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 5), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit, the full notes the device checks it against.
 
@@ -9,8 +9,8 @@ use alloc::{
     vec::Vec,
 };
 
+use bonsai::v2::PUBLIC_KEY_BYTES;
 use orchard::{
-    hardware_wallet::JOINSPLIT_SIZES,
     note::{RandomSeed, Rho},
     value::NoteValue,
     Address, Note, NoteVersion,
@@ -18,7 +18,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -61,12 +61,12 @@ pub enum Response {
         /// The key commitment trapdoor `r`.
         trapdoor: [u8; 32],
         /// The Bonsai public key.
-        public_key: Vec<u8>,
+        public_key: [u8; PUBLIC_KEY_BYTES],
     },
     /// The Bonsai public key and its signature over SigHash.
     Payment {
         /// The Bonsai public key.
-        public_key: Vec<u8>,
+        public_key: [u8; PUBLIC_KEY_BYTES],
         /// The signature.
         signature: Vec<u8>,
     },
@@ -103,14 +103,14 @@ impl Response {
                 out.push(EXPORT_RESPONSE);
                 out.extend_from_slice(fvk);
                 out.extend_from_slice(trapdoor);
-                put_bytes(&mut out, public_key);
+                out.extend_from_slice(public_key);
             }
             Response::Payment {
                 public_key,
                 signature,
             } => {
                 out.push(PAYMENT_RESPONSE);
-                put_bytes(&mut out, public_key);
+                out.extend_from_slice(public_key);
                 put_bytes(&mut out, signature);
             }
         }
@@ -123,6 +123,9 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(bytes);
 }
+
+/// The JoinSplit sizes that have a circuit.
+const JOINSPLIT_SIZES: [usize; 2] = [2, 5];
 
 /// `size` as the number of notes a JoinSplit takes and makes, if orchard has a circuit for it.
 pub(crate) fn joinsplit_size(size: u64) -> Result<usize, String> {
@@ -289,13 +292,13 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x04\x01");
+        assert_eq!(export, b"HWKS\x05\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 3;
+        version[4] = 4;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
@@ -303,7 +306,7 @@ pub(crate) mod tests {
         for bad in [
             &trailing[..],
             &version[..],
-            b"HWKS\x04\x03",
+            b"HWKS\x05\x03",
             &export[..5],
             &empty_payment[..],
         ] {

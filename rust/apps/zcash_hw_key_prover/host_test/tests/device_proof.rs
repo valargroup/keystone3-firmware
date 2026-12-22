@@ -27,7 +27,7 @@ fn fill_random(seed: &mut [u8]) -> bool {
 #[test]
 fn proves_what_orchard_verifies() {
     let sk = SpendingKey::from_bytes([7; 32]).expect("a valid spending key");
-    let extra = KeyCommitmentExtra::from_bytes([9; 32]);
+    let extra = KeyCommitmentExtra::from_bytes([9; 36]);
     let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
     let message = [3; MESSAGE_BYTES];
     let platform = Platform {

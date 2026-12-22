@@ -6,9 +6,9 @@
 use alloc::{format, string::String, vec, vec::Vec};
 
 use orchard::{
-    hardware_wallet::{JoinSplitWitness, TreePath, BONSAI_V2},
+    hardware_wallet::BONSAI_V2,
     keys::{FullViewingKey, Scope},
-    Address, Note,
+    Address,
 };
 use zcash_address::unified::{self, Encoding};
 use zcash_protocol::consensus::NetworkType;
@@ -97,10 +97,10 @@ pub fn answer(secrets: &Secrets, stored: &[u8], request: &[u8]) -> Answer {
         Checked::Export => Ok(Response::Export {
             fvk: keys.fvk.to_bytes(),
             trapdoor: secrets.device().trapdoor.to_bytes(),
-            public_key: public_key.to_vec(),
+            public_key,
         }),
         Checked::Payment(review) => Ok(Response::Payment {
-            public_key: public_key.to_vec(),
+            public_key,
             signature: key
                 .sign(&review.sighash, BONSAI_V2.context)
                 .map_err(|error| format!("Bonsai signing: {error}"))?
@@ -123,18 +123,11 @@ fn payment(keys: &Keys, transaction: &[u8], notes: &[Notes]) -> Result<Review, S
     }
     let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        let witness = JoinSplitWitness::new(
-            keys.fvk.clone(),
-            transaction.anchor,
-            spent(&notes.inputs),
-            notes.outputs.clone(),
-        )?;
-        let public = witness.public()?;
-        let made = witness.output_notes();
-        if JoinSplit::new(&public, &made) != *joinsplit {
+        let (rebuilt, made) = JoinSplit::rebuild(&keys.fvk, notes)?;
+        if rebuilt != *joinsplit {
             return Err("a JoinSplit isn't the one its notes make".into());
         }
-        for nullifier in public.nullifiers {
+        for nullifier in rebuilt.nullifiers {
             if nullifiers.contains(&nullifier) {
                 return Err("the transaction spends a note twice".into());
             }
@@ -170,14 +163,6 @@ fn payment(keys: &Keys, transaction: &[u8], notes: &[Notes]) -> Result<Review, S
     })
 }
 
-/// `notes` as a JoinSplit's inputs, without their tree paths, which only its proof checks.
-fn spent(notes: &[Note]) -> Vec<(Note, TreePath)> {
-    notes
-        .iter()
-        .map(|note| (*note, TreePath::dummy()))
-        .collect()
-}
-
 /// A recipient as a Mainnet unified address with its one shielded receiver.
 fn address(address: &Address) -> String {
     unified::Address::try_from_items(
@@ -193,11 +178,12 @@ fn address(address: &Address) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{wire::tests::encode, Record, PAIRING_BYTES};
+    use crate::{wire::tests::encode, Record};
+    use bonsai::v2::PUBLIC_KEY_BYTES;
     use orchard::{
         note::{RandomSeed, Rho},
         value::NoteValue,
-        NoteVersion,
+        Note, NoteVersion,
     };
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
@@ -264,16 +250,7 @@ mod tests {
     fn unsigned(drafts: &[Notes]) -> Transaction {
         let joinsplits: Vec<_> = drafts
             .iter()
-            .map(|notes| {
-                let witness = JoinSplitWitness::new(
-                    fvk(7),
-                    [1; 32],
-                    spent(&notes.inputs),
-                    notes.outputs.clone(),
-                )
-                .unwrap();
-                JoinSplit::new(&witness.public().unwrap(), &witness.output_notes())
-            })
+            .map(|notes| JoinSplit::rebuild(&fvk(7), notes).unwrap().0)
             .collect();
         let released: i64 = joinsplits
             .iter()
@@ -303,18 +280,6 @@ mod tests {
         hex::encode(digest.as_bytes())
     }
 
-    /// Splits a response into its type and its length-prefixed fields.
-    fn fields(response: &[u8]) -> (u8, Vec<&[u8]>) {
-        assert_eq!(&response[..5], b"HWKS\x04");
-        let (mut rest, mut fields) = (&response[6..], Vec::new());
-        while !rest.is_empty() {
-            let len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
-            fields.push(&rest[4..4 + len]);
-            rest = &rest[4 + len..];
-        }
-        (response[5], fields)
-    }
-
     /// The device reads each size of JoinSplit as the Vizor key switch demo's wallet encodes
     /// it, computes the demo's SigHash, and shows what it spends, sends and keeps and the fee,
     /// without the zero-value notes.
@@ -325,7 +290,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "6b49931b84133b7e8ebc6dbed9e7100264ef6b8565845cfd4ec5dec263d5550e",
+                "1a6e015032483e53e8886ba31c253b5c4b0c24d17a45cf50f78a52a01e9c3b03",
                 "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
             ),
             (
@@ -337,7 +302,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "2ac9484c4cd6b5a92d329ad7f593951796c58f1d8b8c8a12f39b4fd1ce62a13f",
+                "40e181519e1c3820bf23d0e70884f8fb6f1efa2981d1a830b7387e8a880e8b57",
                 "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
             ),
         ] {
@@ -371,15 +336,16 @@ mod tests {
         let answer = answer(&secrets, &stored, &request);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        let (kind, fields) = fields(&response);
-        assert_eq!(kind, 6);
-        assert_eq!(fields[0], record.public_key());
-        assert_eq!(fields[1].len(), 9_134);
+        assert_eq!(response[..6], *b"HWKS\x05\x06");
+        let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
+        assert_eq!(public_key, record.public_key());
+        let (len, signature) = rest.split_at(4);
+        assert_eq!(len, 9_134u32.to_le_bytes());
         assert!(bonsai::v2::verify(
             record.public_key(),
             &sighash,
             BONSAI_V2.context,
-            fields[1].try_into().unwrap()
+            signature.try_into().unwrap()
         ));
     }
 
@@ -393,12 +359,11 @@ mod tests {
         assert!(matches!(check(&unlocked(), &request), Ok(Checked::Export)));
 
         let response = answer(&secrets, &stored, &request).response.unwrap();
-        assert_eq!(response[5], 2);
+        assert_eq!(response[..6], *b"HWKS\x05\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
-        assert_eq!(response[102..134], pairing[PAIRING_BYTES - 32..]);
-        let rest = [&response[..6], &response[134..]].concat();
-        let (_, public_key) = fields(&rest);
-        assert_eq!(public_key[0], record.public_key());
+        let (public_key, trapdoor) = pairing.split_at(PUBLIC_KEY_BYTES);
+        assert_eq!(response[102..], [trapdoor, public_key].concat());
+        assert_eq!(public_key, record.public_key());
     }
 
     /// The device refuses a payment it can't account for, so it signs nothing for it.

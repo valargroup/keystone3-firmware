@@ -5,17 +5,19 @@
 //! No spec defines a JoinSplit bundle yet. This one follows the Ironwood bundle's shape, and
 //! the bundle type, flags and branch id below are the demo's working values.
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
 use orchard::{
-    hardware_wallet::JoinSplitPublic,
+    hardware_wallet::JoinSplitNotes,
+    keys::FullViewingKey,
     note::ExtractedNoteCommitment,
     note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
+    value::NoteValue,
     Note,
 };
 use zcash_note_encryption::Domain;
 
-use crate::wire::{joinsplit_size, Reader};
+use crate::wire::{joinsplit_size, Notes, Reader};
 
 /// The consensus branch id the demo chain runs. No network upgrade carries the JoinSplit
 /// yet, so none has a branch id for it.
@@ -75,13 +77,44 @@ pub(crate) struct JoinSplit {
 }
 
 impl JoinSplit {
-    /// The effects of a JoinSplit with these public inputs that makes `notes`.
-    pub(crate) fn new(public: &JoinSplitPublic, notes: &[Note]) -> Self {
-        Self {
-            nullifiers: public.nullifiers.clone(),
-            value_balance: public.value_balance,
-            outputs: notes.iter().map(Output::encrypt).collect(),
+    /// The effects of the JoinSplit that `notes` make under `fvk`, and the notes it makes.
+    pub(crate) fn rebuild(
+        fvk: &FullViewingKey,
+        notes: &Notes,
+    ) -> Result<(Self, Vec<Note>), String> {
+        match notes.inputs.len() {
+            2 => Self::rebuild_sized::<2>(fvk, notes),
+            5 => Self::rebuild_sized::<5>(fvk, notes),
+            size => Err(format!("no JoinSplit takes {size} notes")),
         }
+    }
+
+    /// [`Self::rebuild`] for `N` notes.
+    fn rebuild_sized<const N: usize>(
+        fvk: &FullViewingKey,
+        notes: &Notes,
+    ) -> Result<(Self, Vec<Note>), String> {
+        let inputs = <[Note; N]>::try_from(notes.inputs.as_slice())
+            .map_err(|_| "a JoinSplit has the wrong number of inputs")?;
+        let outputs: Vec<_> = notes
+            .outputs
+            .iter()
+            .map(|&(address, value, rseed)| (address, NoteValue::from_raw(value), rseed))
+            .collect();
+        let outputs = outputs
+            .try_into()
+            .map_err(|_| "a JoinSplit has the wrong number of outputs")?;
+        let rebuilt = JoinSplitNotes::<N>::new(fvk, inputs, outputs)?;
+        let effects = Self {
+            nullifiers: rebuilt
+                .nullifiers()
+                .map(|nullifier| nullifier.to_bytes())
+                .to_vec(),
+            value_balance: i64::try_from(rebuilt.value_balance())
+                .map_err(|_| "a JoinSplit's value balance is out of range")?,
+            outputs: rebuilt.outputs().iter().map(Output::encrypt).collect(),
+        };
+        Ok((effects, rebuilt.outputs().to_vec()))
     }
 }
 
