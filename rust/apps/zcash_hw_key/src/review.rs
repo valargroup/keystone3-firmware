@@ -193,7 +193,7 @@ fn address(address: &Address) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{wire::tests::encode, Record};
+    use crate::{wire::tests::encode, Record, PAIRING_BYTES};
     use orchard::{
         note::{RandomSeed, Rho},
         value::NoteValue,
@@ -383,7 +383,7 @@ mod tests {
         ));
     }
 
-    /// Pairing hands over the viewing key, `r` and the public key whose digest is `k`.
+    /// Pairing hands over the viewing key, `r` and the public key that the commitment binds.
     #[test]
     fn pairing_shares_the_keys_for_the_commitment() {
         let secrets = Secrets::from_seed(&[7; 32]).unwrap();
@@ -395,7 +395,7 @@ mod tests {
         let response = answer(&secrets, &stored, &request).response.unwrap();
         assert_eq!(response[5], 2);
         assert_eq!(response[6..102], fvk(7).to_bytes());
-        assert_eq!(response[102..134], pairing[32..]);
+        assert_eq!(response[102..134], pairing[PAIRING_BYTES - 32..]);
         let rest = [&response[..6], &response[134..]].concat();
         let (_, public_key) = fields(&rest);
         assert_eq!(public_key[0], record.public_key());
