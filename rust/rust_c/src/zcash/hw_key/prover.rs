@@ -7,17 +7,17 @@ use app_zcash_hw_key_prover::{
     KeyCommitmentExtra, KeyCommitmentTrapdoor, Platform, SpendingKey, MESSAGE_BYTES,
 };
 
-/// Proves that this device holds `sk`, whose keys open the wallet's key commitment with `k`
-/// and `r`, signing `sighash`: orchard's `KeySwitchAuthKey::prove`. Seeds the proof from the
-/// device's random number generator.
+/// Proves that this device holds `sk`, whose keys open the wallet's key commitment with its
+/// Bonsai `public_key` and `r`, signing `sighash`: orchard's `KeySwitchAuthKey::prove`. Seeds
+/// the proof from the device's random number generator.
 pub(super) fn prove(
     sk: &SpendingKey,
-    k: &KeyCommitmentExtra,
+    public_key: &KeyCommitmentExtra,
     r: &KeyCommitmentTrapdoor,
     sighash: &[u8; MESSAGE_BYTES],
 ) -> Result<Vec<u8>, String> {
     #[cfg(not(feature = "simulator"))]
-    return device::prove(sk, k, r, sighash);
+    return device::prove(sk, public_key, r, sighash);
     #[cfg(feature = "simulator")]
     app_zcash_hw_key_prover::prove(
         Platform {
@@ -30,7 +30,7 @@ pub(super) fn prove(
             },
         },
         sk,
-        k,
+        public_key,
         r,
         sighash,
     )
@@ -77,13 +77,17 @@ mod device {
     /// Proves on a task with an on-chip stack, and logs each step's time and the stacks.
     pub(super) fn prove(
         sk: &SpendingKey,
-        k: &KeyCommitmentExtra,
+        public_key: &KeyCommitmentExtra,
         r: &KeyCommitmentTrapdoor,
         sighash: &[u8; MESSAGE_BYTES],
     ) -> Result<Vec<u8>, String> {
         let mut proved = None;
         let (stack, stack_used) = run_on_stack(
-            &mut || proved = Some(app_zcash_hw_key_prover::prove(PLATFORM, sk, k, r, sighash)),
+            &mut || {
+                proved = Some(app_zcash_hw_key_prover::prove(
+                    PLATFORM, sk, public_key, r, sighash,
+                ))
+            },
             PROVER_STACK_BYTES,
             true,
         );

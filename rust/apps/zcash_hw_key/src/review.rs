@@ -5,13 +5,11 @@
 
 use alloc::{format, string::String, vec, vec::Vec};
 
+use bonsai::v2::PUBLIC_KEY_BYTES;
 use orchard::{
-    hardware_wallet::{
-        JoinSplitWitness, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, TreePath,
-        BONSAI_V2,
-    },
+    hardware_wallet::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, BONSAI_V2},
     keys::{FullViewingKey, Scope, SpendingKey},
-    Address, Note,
+    Address,
 };
 use zcash_address::unified::{self, Encoding};
 use zcash_protocol::consensus::NetworkType;
@@ -23,29 +21,29 @@ use crate::{
     Rebuilt, Secrets, PAIRING_BYTES,
 };
 
-/// What the device checks a request against: the account's viewing key, and `k` and `r`
-/// of its hardware wallet key.
+/// What the device checks a request against: the account's viewing key, and the Bonsai public
+/// key and `r` of its hardware wallet key.
 pub struct Keys {
     fvk: FullViewingKey,
-    key_digest: KeyCommitmentExtra,
+    public_key: KeyCommitmentExtra,
     trapdoor: KeyCommitmentTrapdoor,
 }
 
 impl Keys {
     /// From what the device keeps from unlock: the account's Orchard viewing key, as its
-    /// UFVK holds it, and the pairing values `k` then `r`.
+    /// UFVK holds it, and the pairing values, the public key then `r`.
     pub fn new(fvk: &[u8; 96], pairing: &[u8; PAIRING_BYTES]) -> Option<Self> {
-        let (key_digest, trapdoor) = pairing.split_at(32);
+        let (public_key, trapdoor) = pairing.split_at(PUBLIC_KEY_BYTES);
         Some(Self {
             fvk: FullViewingKey::from_bytes(fvk)?,
-            key_digest: KeyCommitmentExtra::from_bytes(key_digest.try_into().ok()?),
+            public_key: KeyCommitmentExtra::from_bytes(public_key.try_into().ok()?),
             trapdoor: KeyCommitmentTrapdoor::from_bytes(trapdoor.try_into().ok()?),
         })
     }
 
     /// The key commitment C that this device's key switch registers.
     fn commitment(&self) -> [u8; 64] {
-        KeyCommitment::derive(&self.fvk, &self.key_digest, &self.trapdoor).to_bytes()
+        KeyCommitment::derive(&self.fvk, &self.public_key, &self.trapdoor).to_bytes()
     }
 }
 
@@ -109,8 +107,8 @@ pub struct Answer {
 /// or a signature over a payment's SigHash. The W375 key is restored from the record, or
 /// rebuilt when the record fails, for this answer only.
 ///
-/// `prove` makes orchard's key switch authorization proof for `sk`, `k` and `r`, signing
-/// the SigHash, as `KeySwitchAuthKey::prove` does.
+/// `prove` makes orchard's key switch authorization proof for `sk`, the public key and `r`,
+/// signing the SigHash, as `KeySwitchAuthKey::prove` does.
 pub fn answer(
     secrets: &Secrets,
     stored: &[u8],
@@ -126,25 +124,25 @@ pub fn answer(
     let public_key = key.public_key();
     let keys = Keys {
         fvk: FullViewingKey::from(secrets.spending_key()),
-        key_digest: BONSAI_V2.key_digest(&public_key),
+        public_key: KeyCommitmentExtra::from_bytes(public_key),
         trapdoor: secrets.device().trapdoor,
     };
     let response = check(&keys, request).and_then(|checked| match checked {
         Checked::Export => Ok(Response::Export {
             fvk: keys.fvk.to_bytes(),
             trapdoor: keys.trapdoor.to_bytes(),
-            public_key: public_key.to_vec(),
+            public_key,
         }),
         Checked::KeySwitch(review) => Ok(Response::KeySwitch {
             auth_proof: prove(
                 secrets.spending_key(),
-                &keys.key_digest,
+                &keys.public_key,
                 &keys.trapdoor,
                 &review.sighash,
             )?,
         }),
         Checked::Payment(review) => Ok(Response::Payment {
-            public_key: public_key.to_vec(),
+            public_key,
             signature: key
                 .sign(&review.sighash, BONSAI_V2.context)
                 .map_err(|error| format!("Bonsai signing: {error}"))?
@@ -181,18 +179,11 @@ fn review(
     }
     let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        let witness = JoinSplitWitness::new(
-            keys.fvk.clone(),
-            transaction.anchor,
-            spent(&notes.inputs),
-            notes.outputs.clone(),
-        )?;
-        let public = witness.public()?;
-        let made = witness.output_notes();
-        if JoinSplit::new(&public, &made) != *joinsplit {
+        let (rebuilt, made) = JoinSplit::rebuild(&keys.fvk, notes)?;
+        if rebuilt != *joinsplit {
             return Err("a JoinSplit isn't the one its notes make".into());
         }
-        for nullifier in public.nullifiers {
+        for nullifier in rebuilt.nullifiers {
             if nullifiers.contains(&nullifier) {
                 return Err("the transaction spends a note twice".into());
             }
@@ -228,14 +219,6 @@ fn review(
     })
 }
 
-/// `notes` as a JoinSplit's inputs, without their tree paths, which only its proof checks.
-fn spent(notes: &[Note]) -> Vec<(Note, TreePath)> {
-    notes
-        .iter()
-        .map(|note| (*note, TreePath::dummy()))
-        .collect()
-}
-
 /// A recipient as a Mainnet unified address with its one shielded receiver.
 fn address(address: &Address) -> String {
     unified::Address::try_from_items(
@@ -257,7 +240,7 @@ mod tests {
     use orchard::{
         note::{RandomSeed, Rho},
         value::NoteValue,
-        NoteVersion,
+        Note, NoteVersion,
     };
     use std::sync::OnceLock;
 
@@ -325,16 +308,7 @@ mod tests {
     fn unsigned(drafts: &[Notes]) -> Transaction {
         let joinsplits: Vec<_> = drafts
             .iter()
-            .map(|notes| {
-                let witness = JoinSplitWitness::new(
-                    fvk(7),
-                    [1; 32],
-                    spent(&notes.inputs),
-                    notes.outputs.clone(),
-                )
-                .unwrap();
-                JoinSplit::new(&witness.public().unwrap(), &witness.output_notes())
-            })
+            .map(|notes| JoinSplit::rebuild(&fvk(7), notes).unwrap().0)
             .collect();
         let released: i64 = joinsplits
             .iter()
@@ -386,18 +360,6 @@ mod tests {
         hex::encode(digest.as_bytes())
     }
 
-    /// Splits a response into its type and its length-prefixed fields.
-    fn fields(response: &[u8]) -> (u8, Vec<&[u8]>) {
-        assert_eq!(&response[..5], b"HWKS\x04");
-        let (mut rest, mut fields) = (&response[6..], Vec::new());
-        while !rest.is_empty() {
-            let len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
-            fields.push(&rest[4..4 + len]);
-            rest = &rest[4 + len..];
-        }
-        (response[5], fields)
-    }
-
     /// The device reads each size of JoinSplit as the Vizor key switch demo's wallet encodes
     /// it, computes the demo's SigHash, and shows what it spends, sends and keeps and the fee,
     /// without the zero-value notes.
@@ -408,7 +370,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "6b49931b84133b7e8ebc6dbed9e7100264ef6b8565845cfd4ec5dec263d5550e",
+                "1a6e015032483e53e8886ba31c253b5c4b0c24d17a45cf50f78a52a01e9c3b03",
                 "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
             ),
             (
@@ -420,7 +382,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "2ac9484c4cd6b5a92d329ad7f593951796c58f1d8b8c8a12f39b4fd1ce62a13f",
+                "40e181519e1c3820bf23d0e70884f8fb6f1efa2981d1a830b7387e8a880e8b57",
                 "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
             ),
         ] {
@@ -453,19 +415,20 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        let (kind, fields) = fields(&response);
-        assert_eq!(kind, 6);
-        assert_eq!(fields[0], record.public_key());
-        assert_eq!(fields[1].len(), 9_134);
+        assert_eq!(response[..6], *b"HWKS\x05\x06");
+        let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
+        assert_eq!(public_key, record.public_key());
+        let (len, signature) = rest.split_at(4);
+        assert_eq!(len, 9_134u32.to_le_bytes());
         assert!(bonsai::v2::verify(
             record.public_key(),
             &sighash,
             BONSAI_V2.context,
-            fields[1].try_into().unwrap()
+            signature.try_into().unwrap()
         ));
     }
 
-    /// Pairing hands over the viewing key, `r` and the public key whose digest is `k`.
+    /// Pairing hands over the viewing key, `r` and the public key that the commitment binds.
     #[test]
     fn pairing_shares_the_keys_for_the_commitment() {
         let (secrets, record, stored) = device();
@@ -476,16 +439,15 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[5], 2);
+        assert_eq!(response[..6], *b"HWKS\x05\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
-        assert_eq!(response[102..134], pairing[32..]);
-        let rest = [&response[..6], &response[134..]].concat();
-        let (_, public_key) = fields(&rest);
-        assert_eq!(public_key[0], record.public_key());
+        let (public_key, trapdoor) = pairing.split_at(PUBLIC_KEY_BYTES);
+        assert_eq!(response[102..], [trapdoor, public_key].concat());
+        assert_eq!(public_key, record.public_key());
     }
 
     /// A key switch that registers this device's C is shown like a payment and proved over
-    /// its SigHash with this device's `sk`, `k` and `r`. One that registers any other C, or
+    /// its SigHash with this device's `sk`, public key and `r`. One that registers any other C, or
     /// none, is refused before the device proves anything, as is a payment that registers C.
     #[test]
     fn a_key_switch_registers_only_this_devices_commitment() {
@@ -507,13 +469,13 @@ mod tests {
         for (size, encoded, sighash) in [
             (
                 2,
-                "5c492a7118cd75f849c5b20baf387835779e2efdc01ed7aea8a67273a5279b92",
-                "e844aa8e86bf146d225d4d11028120a01eb5c69b2e3dfa1ad81dce25610d6d71",
+                "2083e08bb916e4d8e2e348273bdac67f6a254ed125dc1f544f1a106c7f846efe",
+                "0b6e9296de1f3382333e864fd4e4fd432c7946f61b97eaa1e58afd1e4d2bf36c",
             ),
             (
                 5,
-                "584b37ce1abab382848a92d93d44d49d78d6960842039075e0f8e3dc606e54cc",
-                "3580065d040810323c1bf16c645aadb3d6a30a82e412f97a4e0dd4c635cdc156",
+                "7ac3ebb2efc67a4be77409e0cb4dd5e6e077be750c5bf50b002253e0bc8c58f8",
+                "5032194e866f7122876f12baf1071cb2a89d37576fc7223c7b7fe3c41f93f52d",
             ),
         ] {
             let request = request(size, key_switch(size, Some(keys.commitment())));
@@ -532,8 +494,13 @@ mod tests {
             secrets,
             stored,
             &request(2, own.clone()),
-            |sk, k, r, sighash| {
-                proved = Some((*sk.to_bytes(), k.to_bytes(), r.to_bytes(), *sighash));
+            |sk, public_key, r, sighash| {
+                proved = Some((
+                    *sk.to_bytes(),
+                    public_key.to_bytes(),
+                    r.to_bytes(),
+                    *sighash,
+                ));
                 Ok(vec![0xaa; 3])
             },
         );
@@ -541,15 +508,17 @@ mod tests {
             proved,
             Some((
                 *secrets.spending_key().to_bytes(),
-                record.key_digest().to_bytes(),
-                record.pairing(secrets)[32..].try_into().unwrap(),
+                *record.public_key(),
+                record.pairing(secrets)[PUBLIC_KEY_BYTES..]
+                    .try_into()
+                    .unwrap(),
                 sighash,
             ))
         );
         let response = answered.response.unwrap();
-        assert_eq!(fields(&response), (4, vec![&[0xaa; 3][..]]));
+        assert_eq!(response, b"HWKS\x05\x04\x03\0\0\0\xaa\xaa\xaa");
 
-        // The C of another `k`: a key switch to a key this device doesn't hold.
+        // The C of another Bonsai key: a key switch to a key this device doesn't hold.
         let mut theirs = record.pairing(secrets);
         theirs[0] ^= 1;
         let other = Keys::new(&fvk(7).to_bytes(), &theirs).unwrap().commitment();
