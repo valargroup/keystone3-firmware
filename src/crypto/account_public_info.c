@@ -340,10 +340,11 @@ static char g_zcashBonsaiKey[ZCASH_BONSAI_KEY_HEX_LEN + 1] = {0};
 static char g_zcashBonsaiKeyBlob[ZCASH_BONSAI_KEY_BLOB_LEN + 1] = {0};
 #endif
 #ifdef FEATURE_ZCASH_HW_KEY
-// The stored record of the hardware wallet key switch's W375 key: its public key, `k`, its top
-// tree's leaves and a MAC under a key from the seed.
-#define ZCASH_HW_KEY_RECORD_LEN                 18537
-// `k` then the commitment trapdoor `r` of that key, which pairing hands the phone, or all zero.
+// The stored record of the hardware wallet key switch's W375 key: its public key, its top tree's
+// leaves and a MAC under a key from the seed.
+#define ZCASH_HW_KEY_RECORD_LEN                 18505
+// That key's public key then the commitment trapdoor `r`, which pairing hands the phone, or all
+// zero.
 // Only set once the stored record passes its MAC at unlock.
 static uint8_t g_zcashHwKeyPairing[ZCASH_HW_KEY_PAIRING_LEN] = {0};
 static bool g_zcashHwKeyPairingValid = false;
@@ -1484,8 +1485,8 @@ int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password)
     return ret;
 }
 
-/// `k` then `r` for the current account's hardware wallet key, or NULL before unlock or for an
-/// account without one.
+/// The public key then `r` of the current account's hardware wallet key, or NULL before unlock
+/// or for an account without one.
 const uint8_t *GetCurrentAccountZcashHwKeyPairing(void)
 {
     return g_zcashHwKeyPairingValid ? g_zcashHwKeyPairing : NULL;
