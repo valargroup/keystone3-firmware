@@ -7,7 +7,9 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 use bonsai::v2::PUBLIC_KEY_BYTES;
 use orchard::{
-    hardware_wallet::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, BONSAI_V2},
+    hardware_wallet::{
+        KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, TrapdoorSecret, BONSAI_V2,
+    },
     keys::{FullViewingKey, Scope, SpendingKey},
     Address,
 };
@@ -22,7 +24,7 @@ use crate::{
 };
 
 /// What the device checks a request against: the account's viewing key, and the Bonsai public
-/// key and `r` of its hardware wallet key.
+/// key of its hardware wallet key and the trapdoor `r` that key gets.
 pub struct Keys {
     fvk: FullViewingKey,
     public_key: KeyCommitmentExtra,
@@ -31,13 +33,15 @@ pub struct Keys {
 
 impl Keys {
     /// From what the device keeps from unlock: the account's Orchard viewing key, as its
-    /// UFVK holds it, and the pairing values, the public key then `r`.
+    /// UFVK holds it, and the pairing values, the public key then `s`.
     pub fn new(fvk: &[u8; 96], pairing: &[u8; PAIRING_BYTES]) -> Option<Self> {
-        let (public_key, trapdoor) = pairing.split_at(PUBLIC_KEY_BYTES);
+        let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
+        let public_key = KeyCommitmentExtra::from_bytes(public_key.try_into().ok()?);
+        let trapdoor = TrapdoorSecret::from_bytes(secret.try_into().ok()?).trapdoor(&public_key);
         Some(Self {
             fvk: FullViewingKey::from_bytes(fvk)?,
-            public_key: KeyCommitmentExtra::from_bytes(public_key.try_into().ok()?),
-            trapdoor: KeyCommitmentTrapdoor::from_bytes(trapdoor.try_into().ok()?),
+            public_key,
+            trapdoor,
         })
     }
 
@@ -49,7 +53,7 @@ impl Keys {
 
 /// A request the device checked.
 pub enum Checked {
-    /// Pairing: share the viewing key, `r` and the Bonsai public key.
+    /// Pairing: share the viewing key, the trapdoor secret `s` and the Bonsai public key.
     Export,
     /// A key switch that registers this device's key commitment, to prove.
     KeySwitch(Review),
@@ -122,15 +126,16 @@ pub fn answer(
 ) -> Answer {
     let (key, rebuilt) = signing_key(secrets, stored);
     let public_key = key.public_key();
+    let extra = KeyCommitmentExtra::from_bytes(public_key);
     let keys = Keys {
         fvk: FullViewingKey::from(secrets.spending_key()),
-        public_key: KeyCommitmentExtra::from_bytes(public_key),
-        trapdoor: secrets.device().trapdoor,
+        trapdoor: secrets.device().trapdoor_secret.trapdoor(&extra),
+        public_key: extra,
     };
     let response = check(&keys, request).and_then(|checked| match checked {
         Checked::Export => Ok(Response::Export {
             fvk: keys.fvk.to_bytes(),
-            trapdoor: keys.trapdoor.to_bytes(),
+            secret: secrets.device().trapdoor_secret.to_bytes(),
             public_key,
         }),
         Checked::KeySwitch(review) => Ok(Response::KeySwitch {
@@ -370,7 +375,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "1a6e015032483e53e8886ba31c253b5c4b0c24d17a45cf50f78a52a01e9c3b03",
+                "2540a60594c7c30139221f53f648a23b5a80e0a6f5c032df57a7d173b4b899c8",
                 "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
             ),
             (
@@ -382,7 +387,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "40e181519e1c3820bf23d0e70884f8fb6f1efa2981d1a830b7387e8a880e8b57",
+                "628df564437584bae84140352942adcc50e1bf88859b0e78955298bf43bbbd1e",
                 "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
             ),
         ] {
@@ -415,7 +420,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x05\x06");
+        assert_eq!(response[..6], *b"HWKS\x06\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -428,7 +433,7 @@ mod tests {
         ));
     }
 
-    /// Pairing hands over the viewing key, `r` and the public key that the commitment binds.
+    /// Pairing hands over the viewing key, `s` and the public key that the commitment binds.
     #[test]
     fn pairing_shares_the_keys_for_the_commitment() {
         let (secrets, record, stored) = device();
@@ -439,10 +444,10 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x05\x02");
+        assert_eq!(response[..6], *b"HWKS\x06\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
-        let (public_key, trapdoor) = pairing.split_at(PUBLIC_KEY_BYTES);
-        assert_eq!(response[102..], [trapdoor, public_key].concat());
+        let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
+        assert_eq!(response[102..], [secret, public_key].concat());
         assert_eq!(public_key, record.public_key());
     }
 
@@ -469,13 +474,13 @@ mod tests {
         for (size, encoded, sighash) in [
             (
                 2,
-                "2083e08bb916e4d8e2e348273bdac67f6a254ed125dc1f544f1a106c7f846efe",
-                "0b6e9296de1f3382333e864fd4e4fd432c7946f61b97eaa1e58afd1e4d2bf36c",
+                "d6eee8dbeb3169bb2f9aec10a87647c2cd7afd88c67853283b2f4f7d8eb62061",
+                "94a0815b502927839530b6bd6180808bffd1c37823baac025e33d6810f46ccd4",
             ),
             (
                 5,
-                "7ac3ebb2efc67a4be77409e0cb4dd5e6e077be750c5bf50b002253e0bc8c58f8",
-                "5032194e866f7122876f12baf1071cb2a89d37576fc7223c7b7fe3c41f93f52d",
+                "9639f42d791322ef4a06c1e71f37e0651717c599b1f029a4b0f035801bdca0fc",
+                "3336ba331ed92b2ff4651d02636217199c33e298aef69d15ec575946e0d56d25",
             ),
         ] {
             let request = request(size, key_switch(size, Some(keys.commitment())));
@@ -509,14 +514,12 @@ mod tests {
             Some((
                 *secrets.spending_key().to_bytes(),
                 *record.public_key(),
-                record.pairing(secrets)[PUBLIC_KEY_BYTES..]
-                    .try_into()
-                    .unwrap(),
+                keys.trapdoor.to_bytes(),
                 sighash,
             ))
         );
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x05\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x06\x04\x03\0\0\0\xaa\xaa\xaa");
 
         // The C of another Bonsai key: a key switch to a key this device doesn't hold.
         let mut theirs = record.pairing(secrets);

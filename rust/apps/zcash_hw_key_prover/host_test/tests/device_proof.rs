@@ -2,12 +2,10 @@
 
 use std::{sync::OnceLock, time::Instant};
 
-use app_zcash_hw_key_prover::{
-    prove, KeyCommitmentExtra, KeyCommitmentTrapdoor, Platform, SpendingKey, MESSAGE_BYTES,
-};
+use app_zcash_hw_key_prover::{prove, KeyCommitmentExtra, Platform, SpendingKey, MESSAGE_BYTES};
 use orchard::{
     circuit::{KeySwitchAuthKey, KeySwitchAuthProof},
-    hardware_wallet::KeyCommitment,
+    hardware_wallet::{KeyCommitment, TrapdoorSecret},
     keys::FullViewingKey,
 };
 
@@ -28,7 +26,7 @@ fn fill_random(seed: &mut [u8]) -> bool {
 fn proves_what_orchard_verifies() {
     let sk = SpendingKey::from_bytes([7; 32]).expect("a valid spending key");
     let extra = KeyCommitmentExtra::from_bytes([9; 36]);
-    let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
+    let trapdoor = TrapdoorSecret::from_spending_key(&sk).trapdoor(&extra);
     let message = [3; MESSAGE_BYTES];
     let platform = Platform {
         fill_random,

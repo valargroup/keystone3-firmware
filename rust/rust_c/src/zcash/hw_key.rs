@@ -35,13 +35,13 @@ unsafe extern "C" {
     fn WriteCurrentZcashHwKeyRecord(record: *const u8, len: u32) -> i32;
 }
 
-/// The record passed and `pairing` holds the public key then `r`.
+/// The record passed and `pairing` holds the public key then the trapdoor secret `s`.
 const OPENED: i32 = 0;
 /// A null pointer, a buffer of the wrong size, or a seed the device can't derive from.
 const UNUSABLE: i32 = -1;
 
 /// Checks the record in `record` against the account whose seed is `seed`. When it passes,
-/// writes the public key then the commitment trapdoor `r` to `pairing` and returns 0.
+/// writes the public key then the trapdoor secret `s` to `pairing` and returns 0.
 /// Otherwise returns 1 when no record is stored, 2 when the record fails its MAC, or 3 when
 /// it passes its MAC but doesn't parse, and the caller builds a new one with
 /// `zcash_hw_key_build`. Returns -1 when the seed or a buffer is unusable.
@@ -151,7 +151,8 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
             ));
             display.hw_key_notice = convert_c_char(
                 "Pair this device's hardware wallet key with the wallet. It shares the viewing \
-                 key of Zcash account 0, the key's public key and its key commitment trapdoor."
+                 key of Zcash account 0, the key's public key and its key commitment trapdoor \
+                 secret."
                     .into(),
             );
             return Ok(display);
