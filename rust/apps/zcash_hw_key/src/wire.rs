@@ -1,5 +1,5 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 5), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 6), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit, the full notes the device checks it against.
 
@@ -18,7 +18,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -40,7 +40,7 @@ pub struct Notes {
 /// What the wallet asks the device.
 #[derive(Clone, Debug)]
 pub enum Request {
-    /// Share the viewing key, the trapdoor `r` and the Bonsai public key.
+    /// Share the viewing key, the trapdoor secret `s` and the Bonsai public key.
     Export,
     /// Sign a payment.
     Payment {
@@ -58,8 +58,8 @@ pub enum Response {
     Export {
         /// The full viewing key `ak || nk || rivk`.
         fvk: [u8; 96],
-        /// The key commitment trapdoor `r`.
-        trapdoor: [u8; 32],
+        /// The secret `s` that the key commitment's trapdoor `r` comes from.
+        secret: [u8; 32],
         /// The Bonsai public key.
         public_key: [u8; PUBLIC_KEY_BYTES],
     },
@@ -97,12 +97,12 @@ impl Response {
         match self {
             Response::Export {
                 fvk,
-                trapdoor,
+                secret,
                 public_key,
             } => {
                 out.push(EXPORT_RESPONSE);
                 out.extend_from_slice(fvk);
-                out.extend_from_slice(trapdoor);
+                out.extend_from_slice(secret);
                 out.extend_from_slice(public_key);
             }
             Response::Payment {
@@ -292,13 +292,13 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x05\x01");
+        assert_eq!(export, b"HWKS\x06\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 4;
+        version[4] = 5;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
@@ -306,7 +306,7 @@ pub(crate) mod tests {
         for bad in [
             &trailing[..],
             &version[..],
-            b"HWKS\x05\x03",
+            b"HWKS\x06\x03",
             &export[..5],
             &empty_payment[..],
         ] {

@@ -37,7 +37,7 @@ impl Keys {
 
 /// A request the device checked.
 pub enum Checked {
-    /// Pairing: share the viewing key, `r` and the Bonsai public key.
+    /// Pairing: share the viewing key, the trapdoor secret `s` and the Bonsai public key.
     Export,
     /// A payment to sign.
     Payment(Review),
@@ -96,7 +96,7 @@ pub fn answer(secrets: &Secrets, stored: &[u8], request: &[u8]) -> Answer {
     let response = check(&keys, request).and_then(|checked| match checked {
         Checked::Export => Ok(Response::Export {
             fvk: keys.fvk.to_bytes(),
-            trapdoor: secrets.device().trapdoor.to_bytes(),
+            secret: secrets.device().trapdoor_secret.to_bytes(),
             public_key,
         }),
         Checked::Payment(review) => Ok(Response::Payment {
@@ -290,7 +290,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "1a6e015032483e53e8886ba31c253b5c4b0c24d17a45cf50f78a52a01e9c3b03",
+                "2540a60594c7c30139221f53f648a23b5a80e0a6f5c032df57a7d173b4b899c8",
                 "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
             ),
             (
@@ -302,7 +302,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "40e181519e1c3820bf23d0e70884f8fb6f1efa2981d1a830b7387e8a880e8b57",
+                "628df564437584bae84140352942adcc50e1bf88859b0e78955298bf43bbbd1e",
                 "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
             ),
         ] {
@@ -336,7 +336,7 @@ mod tests {
         let answer = answer(&secrets, &stored, &request);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x05\x06");
+        assert_eq!(response[..6], *b"HWKS\x06\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -349,7 +349,7 @@ mod tests {
         ));
     }
 
-    /// Pairing hands over the viewing key, `r` and the public key that the commitment binds.
+    /// Pairing hands over the viewing key, `s` and the public key that the commitment binds.
     #[test]
     fn pairing_shares_the_keys_for_the_commitment() {
         let secrets = Secrets::from_seed(&[7; 32]).unwrap();
@@ -359,10 +359,10 @@ mod tests {
         assert!(matches!(check(&unlocked(), &request), Ok(Checked::Export)));
 
         let response = answer(&secrets, &stored, &request).response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x05\x02");
+        assert_eq!(response[..6], *b"HWKS\x06\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
-        let (public_key, trapdoor) = pairing.split_at(PUBLIC_KEY_BYTES);
-        assert_eq!(response[102..], [trapdoor, public_key].concat());
+        let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
+        assert_eq!(response[102..], [secret, public_key].concat());
         assert_eq!(public_key, record.public_key());
     }
 

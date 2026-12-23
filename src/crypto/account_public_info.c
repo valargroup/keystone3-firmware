@@ -343,7 +343,7 @@ static char g_zcashBonsaiKeyBlob[ZCASH_BONSAI_KEY_BLOB_LEN + 1] = {0};
 // The stored record of the hardware wallet key switch's W375 key: its public key, its top tree's
 // leaves and a MAC under a key from the seed.
 #define ZCASH_HW_KEY_RECORD_LEN                 18505
-// That key's public key then the commitment trapdoor `r`, which pairing hands the phone, or all
+// That key's public key then the trapdoor secret `s`, which pairing hands the phone, or all
 // zero.
 // Only set once the stored record passes its MAC at unlock.
 static uint8_t g_zcashHwKeyPairing[ZCASH_HW_KEY_PAIRING_LEN] = {0};
