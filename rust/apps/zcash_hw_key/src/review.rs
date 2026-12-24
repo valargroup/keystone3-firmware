@@ -184,7 +184,7 @@ fn review(
     }
     let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        let (rebuilt, made) = JoinSplit::rebuild(&keys.fvk, notes)?;
+        let (rebuilt, made) = JoinSplit::rebuild(&keys.fvk, notes, &joinsplit.payload_hashes())?;
         if rebuilt != *joinsplit {
             return Err("a JoinSplit isn't the one its notes make".into());
         }
@@ -248,6 +248,9 @@ mod tests {
         Note, NoteVersion,
     };
     use std::sync::OnceLock;
+
+    /// The payload hashes of a JoinSplit's outputs.
+    const PAYLOAD_HASHES: [[u8; 32]; 5] = [[11; 32], [12; 32], [13; 32], [14; 32], [15; 32]];
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
     fn fvk(byte: u8) -> FullViewingKey {
@@ -313,7 +316,11 @@ mod tests {
     fn unsigned(drafts: &[Notes]) -> Transaction {
         let joinsplits: Vec<_> = drafts
             .iter()
-            .map(|notes| JoinSplit::rebuild(&fvk(7), notes).unwrap().0)
+            .map(|notes| {
+                JoinSplit::rebuild(&fvk(7), notes, &PAYLOAD_HASHES[..notes.outputs.len()])
+                    .unwrap()
+                    .0
+            })
             .collect();
         let released: i64 = joinsplits
             .iter()
@@ -375,8 +382,8 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "2540a60594c7c30139221f53f648a23b5a80e0a6f5c032df57a7d173b4b899c8",
-                "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
+                "f7bf50ea1582820b0b9c71304a289285c04c185c7f2fd209cc24b0eb87906117",
+                "ec24cda48e185999abebcba6d08730a2af8a448ba38e54ed7b78bc35e0f6ad72",
             ),
             (
                 5,
@@ -387,8 +394,8 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "628df564437584bae84140352942adcc50e1bf88859b0e78955298bf43bbbd1e",
-                "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
+                "e78a1178f902061dc874e044109ea49e1f0e35ce346a5ae71bc806d3a301269d",
+                "f44a59380c5990b513583051bd7d0e7f7761a1b8bd37f3265f0d15b7952c9587",
             ),
         ] {
             let request = payment_request(unsigned(&[draft(size)]).encode(), vec![draft(size)]);
@@ -420,7 +427,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x06\x06");
+        assert_eq!(response[..6], *b"HWKS\x07\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -444,7 +451,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x06\x02");
+        assert_eq!(response[..6], *b"HWKS\x07\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -474,13 +481,13 @@ mod tests {
         for (size, encoded, sighash) in [
             (
                 2,
-                "d6eee8dbeb3169bb2f9aec10a87647c2cd7afd88c67853283b2f4f7d8eb62061",
-                "94a0815b502927839530b6bd6180808bffd1c37823baac025e33d6810f46ccd4",
+                "60efba395bd53c6083cee08026de041ca906a2cbd4e9d8553db0798d45325a6e",
+                "83481af910e57d40d40bf3b014aedf21c3761052a193721b8539624adb3b658e",
             ),
             (
                 5,
-                "9639f42d791322ef4a06c1e71f37e0651717c599b1f029a4b0f035801bdca0fc",
-                "3336ba331ed92b2ff4651d02636217199c33e298aef69d15ec575946e0d56d25",
+                "cfda90356eaf83dfda8c672fe518852d1b74788a8c2bdd658f47c5d627887ba5",
+                "c65fad6cca68d019009f6dae1b46c6bb2962f8fdba7a266c9d7c90400f5576f5",
             ),
         ] {
             let request = request(size, key_switch(size, Some(keys.commitment())));
@@ -519,7 +526,7 @@ mod tests {
             ))
         );
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x06\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x07\x04\x03\0\0\0\xaa\xaa\xaa");
 
         // The C of another Bonsai key: a key switch to a key this device doesn't hold.
         let mut theirs = record.pairing(secrets);
@@ -562,9 +569,10 @@ mod tests {
         odd_notes.inputs.push(note(&fvk(7), 0, 3));
         let mut trailing = honest.clone();
         trailing.push(0);
-        // The flags byte ends the effecting data, before the authorizing data's 36 bytes.
+        // The flags byte comes before two payload hashes, which end the effecting data, and
+        // the authorizing data's 36 bytes.
         let mut software = honest.clone();
-        let flags = software.len() - 37;
+        let flags = software.len() - 37 - 64;
         software[flags] = 0;
 
         for (transaction, notes, why) in [
