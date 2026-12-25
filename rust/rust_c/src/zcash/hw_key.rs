@@ -158,11 +158,11 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
             );
             return Ok(display);
         }
-        Checked::KeySwitch(review) => (
+        Checked::KeySwitch { review, .. } => (
             review,
             Some(
-                "Switch the wallet's spending key to this device's hardware wallet key. After \
-                 the switch, every payment from the wallet needs this device to sign it.",
+                "Key switch. It spends notes at the wallet's old addresses. The change goes to \
+                 an address that needs this device to sign every payment.",
             ),
         ),
         Checked::Payment(review) => (review, None),
@@ -237,7 +237,7 @@ pub(super) fn sign(
     answer.response.map_err(refused)
 }
 
-/// The public key then `r` of the current account's key, once unlock opened its record.
+/// The public key then `s` of the current account's key, once unlock opened its record.
 fn pairing() -> Option<[u8; PAIRING_BYTES]> {
     #[cfg(not(test))]
     // SAFETY: a non-null pairing points at the `PAIRING_BYTES` the C side keeps from unlock.

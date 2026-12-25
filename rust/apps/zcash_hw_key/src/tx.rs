@@ -8,7 +8,7 @@
 use alloc::{format, string::String, vec, vec::Vec};
 
 use orchard::{
-    hardware_wallet::JoinSplitNotes,
+    hardware_wallet::{JoinSplitNotes, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
     keys::FullViewingKey,
     note::ExtractedNoteCommitment,
     note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
@@ -29,7 +29,7 @@ const JOINSPLIT_BUNDLE: (u64, u64) = (4, 3);
 const FEE_BUNDLE: (u64, u64) = (5, 0);
 /// The bundle's flags byte for a payment: bit 0 marks the hardware wallet statements.
 const PAYMENT_FLAGS: u8 = 1;
-/// The flags byte for a key switch: bit 1 marks the key commitment it registers.
+/// The flags byte for a key switch: bit 1 marks the key commitment it carries.
 const KEY_SWITCH_FLAGS: u8 = 3;
 /// The v7 header word: the version with the overwintered bit.
 const HEADER: u32 = 7 | 1 << 31;
@@ -88,6 +88,9 @@ impl JoinSplit {
         match notes.inputs.len() {
             2 => Self::rebuild_sized::<2, 2>(fvk, notes),
             5 => Self::rebuild_sized::<5, 5>(fvk, notes),
+            KEY_SWITCH_INPUTS => {
+                Self::rebuild_sized::<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>(fvk, notes)
+            }
             size => Err(format!("no JoinSplit takes {size} notes")),
         }
     }
@@ -134,7 +137,7 @@ impl JoinSplit {
 pub(crate) struct Transaction {
     /// The last height it may be mined at.
     pub(crate) expiry_height: u32,
-    /// The key commitment C a key switch registers, or `None` for a payment.
+    /// The key commitment C of a key switch, or `None` for a payment.
     pub(crate) commitment: Option<[u8; 64]>,
     /// The fee, which the JoinSplits' value balances pay.
     pub(crate) fee: u64,
@@ -146,10 +149,10 @@ pub(crate) struct Transaction {
 }
 
 impl Transaction {
-    /// Parses an unsigned transaction, as [`Self::encode`] gives it. Refuses any other
-    /// version, branch, bundle or flags, value balances that overflow, and any encoding of
-    /// it but that one.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
+    /// Parses an unsigned key switch, or payment if not `key_switch`, as [`Self::encode`]
+    /// gives it. Refuses the other kind, any other version, branch or bundle, value balances
+    /// that overflow, and any encoding of it but that one.
+    pub(crate) fn parse(bytes: &[u8], key_switch: bool) -> Result<Self, String> {
         let mut reader = Reader::over(bytes);
         let header = [HEADER, VERSION_GROUP_ID, CONSENSUS_BRANCH_ID];
         for expected in header {
@@ -182,8 +185,8 @@ impl Transaction {
         let anchor = Reader::over(bundle()?).array()?;
         let joinsplits = (0..effecting.compact_size()?)
             .map(|_| {
-                let (inputs, outputs) =
-                    joinsplit_size(effecting.compact_size()?, effecting.compact_size()?)?;
+                let (inputs, outputs) = (effecting.compact_size()?, effecting.compact_size()?);
+                let (inputs, outputs) = joinsplit_size(inputs, outputs, key_switch)?;
                 Ok(JoinSplit {
                     nullifiers: (0..inputs)
                         .map(|_| effecting.array())
@@ -195,10 +198,10 @@ impl Transaction {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let commitment = match effecting.byte()? {
-            PAYMENT_FLAGS => None,
-            KEY_SWITCH_FLAGS => Some(effecting.array()?),
-            _ => return Err("not a hardware wallet transaction".into()),
+        let commitment = match (effecting.byte()?, key_switch) {
+            (PAYMENT_FLAGS, false) => None,
+            (KEY_SWITCH_FLAGS, true) => Some(effecting.array()?),
+            _ => return Err("the transaction isn't what the request says".into()),
         };
         joinsplits
             .iter()
