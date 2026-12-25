@@ -27,6 +27,12 @@
 #include "account_manager.h"
 #include "gui_animating_qrcode.h"
 
+// How many times a reply can play in full before the device may lock. Three leaves time to pick up the phone and
+// for frames the camera misses.
+#define REPLY_PASSES_BEFORE_LOCK 3
+// The shortest time before the device may lock on a reply, in ms.
+#define REPLY_MIN_LOCK_TIMEOUT (60 * 1000)
+
 static void GuiTransactionSignatureNVSBarInit();
 static void GuiCreateSignatureQRCode(lv_obj_t *parent);
 
@@ -45,6 +51,7 @@ void GuiTransactionSignatureInit(uint8_t viewType)
 
 void GuiTransactionSignatureDeInit(void)
 {
+    SetPageMinLockTimeOut(0);
     GuiAnimatingQRCodeDestroyTimer();
     if (g_pageWidget != NULL) {
         DestroyPageWidget(g_pageWidget);
@@ -60,6 +67,10 @@ void GuiTransactionSignatureRefresh(void)
 void GuiTransactionSignatureHandleURGenerate(char *data, uint16_t len)
 {
     GuiAnimantingQRCodeFirstUpdate(data, len);
+    // The first frame of an animated reply starts with "UR:<type>/1-<frames>/".
+    const char *sequence = strstr(data, "/1-");
+    uint32_t frames = sequence == NULL ? 0 : strtoul(sequence + 3, NULL, 10);
+    SetPageMinLockTimeOut(LV_MAX(frames * TIMER_UPDATE_INTERVAL * REPLY_PASSES_BEFORE_LOCK, REPLY_MIN_LOCK_TIMEOUT));
     ClearLockScreenTime();
 }
 

@@ -32,6 +32,7 @@ static volatile bool g_lockScreenEnable;
 static osTimerId_t g_lockScreenTimer;
 static volatile uint32_t g_lockScreenTick;
 static volatile uint32_t g_lockTimeOut;
+static volatile uint32_t g_pageMinLockTimeOut;
 
 static volatile bool g_lockTimeState = false;
 static volatile bool g_lockDeivceTimeAlive = false;
@@ -85,6 +86,13 @@ void SetLockTimeOut(uint32_t timeOut)
 {
     g_lockTimeOut = timeOut * 1000;
     ClearLockScreenTime();
+}
+
+// Keeps a page that needs longer than the user's auto-lock time from locking before `timeOut` ms without a
+// touch. The page sets it back to 0 when it closes. Unlike SetPageLockScreen, the device still locks.
+void SetPageMinLockTimeOut(uint32_t timeOut)
+{
+    g_pageMinLockTimeOut = timeOut;
 }
 
 void SetLockDeviceAlive(bool alive)
@@ -155,7 +163,7 @@ static void LockScreen(void)
 static void LockScreenTimerFunc(void *argument)
 {
     g_lockScreenTick += LOCK_SCREEN_TICK;
-    if (g_lockScreenTick >= g_lockTimeOut && g_lockTimeOut != 0) {
+    if (g_lockScreenTick >= g_lockTimeOut && g_lockScreenTick >= g_pageMinLockTimeOut && g_lockTimeOut != 0) {
         LockScreen();
     }
 }
