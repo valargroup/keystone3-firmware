@@ -109,8 +109,8 @@ impl Record {
         (record, bytes)
     }
 
-    /// What the phone needs to compute this device's key commitment: the public key, then the
-    /// secret `s` that the commitment's trapdoor `r` comes from.
+    /// What the phone needs beside the viewing key: the public key, which the new addresses
+    /// commit to, then the secret `s` that each key commitment's trapdoor `r` comes from.
     pub fn pairing(&self, secrets: &Secrets) -> [u8; PAIRING_BYTES] {
         let mut out = [0; PAIRING_BYTES];
         out[..PUBLIC_KEY_BYTES].copy_from_slice(&self.public_key);

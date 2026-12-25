@@ -24,7 +24,7 @@ use zcash_vendor::{
 
 #[cfg(not(test))]
 unsafe extern "C" {
-    /// The public key then `r` of the current account's key, or null when unlock didn't open
+    /// The public key then `s` of the current account's key, or null when unlock didn't open
     /// its record.
     fn GetCurrentAccountZcashHwKeyPairing() -> *const u8;
     /// Reads the current account's stored record. Returns 0, or nonzero when it can't.
@@ -75,7 +75,7 @@ pub unsafe extern "C" fn zcash_hw_key_open(
 }
 
 /// Builds the W375 key of the account whose seed is `seed`, which takes seconds, and writes
-/// the record to store to `record` and the public key then `r` to `pairing`. Returns 0, or -1
+/// the record to store to `record` and the public key then `s` to `pairing`. Returns 0, or -1
 /// when the seed or a buffer is unusable.
 #[no_mangle]
 pub unsafe extern "C" fn zcash_hw_key_build(
@@ -108,9 +108,10 @@ pub(super) fn handles(data: &[u8]) -> bool {
     data.starts_with(wire::MAGIC)
 }
 
-/// Checks a request against `account`'s viewing key in `ufvk`, without the seed. Only
-/// account 0 has the key, and only once unlock opened its record. Requests come by QR only:
-/// over USB the device signs on a task with a smaller stack than the W375 signer needs.
+/// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
+/// without the seed. Only account 0 has the key, and only once unlock opened its record.
+/// Requests come by QR only: over USB the device signs on a task with a smaller stack than
+/// the W375 signer needs.
 pub(super) fn check(
     data: &[u8],
     ufvk: &str,
@@ -122,17 +123,15 @@ pub(super) fn check(
             "hardware wallet key requests are only supported over QR",
         ));
     }
-    if account != 0 || !paired() {
-        return Err(refused(
-            "only Zcash account 0 of a 24-word wallet has a hardware wallet key",
-        ));
-    }
-    let fvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
+    let pairing = pairing().filter(|_| account == 0).ok_or_else(|| {
+        refused("only Zcash account 0 of a 24-word wallet has a hardware wallet key")
+    })?;
+    let keys = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
         .ok()
         .and_then(|ufvk| ufvk.orchard().map(|fvk| fvk.to_bytes()))
-        .and_then(|fvk| Keys::new(&fvk))
+        .and_then(|fvk| Keys::new(&fvk, &pairing))
         .ok_or_else(|| refused("the account has no Orchard viewing key"))?;
-    review::check(&fvk, data).map_err(refused)
+    review::check(&keys, data).map_err(refused)
 }
 
 /// The request in the form of the Zcash transaction screen. A payment lists the notes it
@@ -223,12 +222,16 @@ pub(super) fn sign(
     answer.response.map_err(refused)
 }
 
-/// Whether unlock opened the current account's record.
-fn paired() -> bool {
+/// The public key then `s` of the current account's key, once unlock opened its record.
+fn pairing() -> Option<[u8; PAIRING_BYTES]> {
     #[cfg(not(test))]
-    return unsafe { !GetCurrentAccountZcashHwKeyPairing().is_null() };
+    // SAFETY: a non-null pairing points at the `PAIRING_BYTES` the C side keeps from unlock.
+    return unsafe {
+        let pairing = GetCurrentAccountZcashHwKeyPairing();
+        (!pairing.is_null()).then(|| *pairing.cast::<[u8; PAIRING_BYTES]>())
+    };
     #[cfg(test)]
-    true
+    None
 }
 
 /// Reads the current account's stored record into `record`.

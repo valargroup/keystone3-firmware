@@ -14,12 +14,11 @@
 extern crate alloc;
 
 mod hinoki;
-mod schedule;
 
 use alloc::{format, string::String, vec::Vec};
 use core::cell::Cell;
 
-use orchard::hardware_wallet::device::{Device, KeySwitchDeviceKey, FRAMES, KEY};
+use orchard::hardware_wallet::device::{Device, KeySwitchDeviceKey, KEY};
 /// The orchard types [`prove`] takes.
 pub use orchard::{
     hardware_wallet::{KeyCommitmentExtra, KeyCommitmentTrapdoor},
@@ -91,7 +90,6 @@ pub fn prove(
         return Err("a key switch proof is already running".into());
     }
     let result = prove_running(sk, extra, trapdoor, message);
-    schedule::clear();
     RUNNING.0.set(None);
     result
 }
@@ -104,7 +102,6 @@ fn prove_running(
 ) -> Result<Proved, String> {
     let platform = platform();
     let start = (platform.now_ms)();
-    schedule::load(FRAMES).ok_or("the schedule frames file is malformed")?;
     let key = KeySwitchDeviceKey::decode(KEY)?;
     let loaded = (platform.now_ms)();
 
@@ -118,7 +115,6 @@ fn prove_running(
     let device = Device {
         fill_random: platform.fill_random,
         image_cache_buffers: hinoki::image_cache_buffers,
-        schedule_frame: schedule::with_schedule_frame,
     };
     let proof = witness.prove(&key, device)?;
     let end = (platform.now_ms)();
