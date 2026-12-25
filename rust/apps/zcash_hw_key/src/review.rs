@@ -219,7 +219,7 @@ fn review(
     }
     let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        let (rebuilt, made) = JoinSplit::rebuild(from, notes)?;
+        let (rebuilt, made) = JoinSplit::rebuild(from, &keys.new, notes)?;
         if rebuilt != *joinsplit {
             return Err("a JoinSplit isn't the one its notes make".into());
         }
@@ -232,13 +232,12 @@ fn review(
         // Zero-value notes only fill the slots that a JoinSplit's size leaves over.
         let values = notes.inputs.iter().map(|note| note.value().inner());
         inputs.extend(values.filter(|value| *value != 0));
-        for note in made.iter().filter(|note| note.value().inner() != 0) {
-            let scope = keys.new.scope_for_address(&note.recipient());
+        for (note, scope) in made.iter().filter(|(note, _)| note.value().inner() != 0) {
             outputs.push(ReviewedOutput {
                 address: address(&note.recipient()),
                 value: note.value().inner(),
-                change: scope == Some(Scope::Internal),
-                mine: scope == Some(Scope::External),
+                change: *scope == Some(Scope::Internal),
+                mine: *scope == Some(Scope::External),
             });
         }
     }
@@ -279,6 +278,7 @@ mod tests {
     use super::*;
     use crate::{wire::tests::encode, Record};
     use orchard::{
+        bundle::commitments::OpaquePayloadHash,
         hardware_wallet::KEY_SWITCH_INPUTS,
         note::{RandomSeed, Rho},
         value::NoteValue,
@@ -374,24 +374,29 @@ mod tests {
 
     /// The unsigned payment wallet 7 builds from these JoinSplits' notes, as the demo's
     /// wallet does: under anchor `[1; 32]`, expiring after height 1,000, with the fee they
-    /// release.
+    /// release and the payload hashes `[11; 32]`, `[12; 32]` and so on.
     fn unsigned(drafts: &[Notes]) -> Transaction {
         let joinsplits: Vec<_> = drafts
             .iter()
             .map(|notes| {
                 let from = spent_under(notes.inputs.len());
-                JoinSplit::rebuild(&from, notes).unwrap().0
+                JoinSplit::rebuild(&from, &new_fvk(), notes).unwrap().0
             })
             .collect();
         let released: i64 = joinsplits
             .iter()
             .map(|joinsplit| joinsplit.value_balance)
             .sum();
+        let outputs = drafts.iter().map(|notes| notes.outputs.len()).sum();
         Transaction {
             expiry_height: 1_000,
             commitment: None,
             fee: released.max(0) as u64,
             joinsplits,
+            payload_hashes: (11u8..)
+                .take(outputs)
+                .map(|byte| OpaquePayloadHash::from_bytes(&[byte; 32]).unwrap())
+                .collect(),
             anchor: [1; 32],
         }
     }
@@ -433,8 +438,8 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "4f6786aee2309bc1d0498c56dda4a16f1a61e84f7712f1f92b8d218abddb7f7c",
-                "7160b7c422a73752635563924fae40ee530b4897b737e62360fe702f987961be",
+                "57abe3ce671f37637a6ab5035f816ca993f3d5446fd7d3bc9049a10ef617a87c",
+                "b87a7cd474c0ec4d34220c2ea52dbda0a65b687d136192d89e8fbabe4cd14f26",
             ),
             (
                 5,
@@ -445,8 +450,8 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "f2fb10d5ec260b48774312cb900bb0c18a75b450f94fa010de894e006bdeff37",
-                "abb0d849607a59e3557715cf4074ab649d0ae80bcef9ac60afe43f946acd4127",
+                "3fd0cfabeffc6e2fccdbe0352e7af2c2c212985a43429432d4249693c6014e3f",
+                "acfa3e75531e734fa1681da281f685998c766b3d1b4808dd32b3c8828af16f4c",
             ),
         ] {
             let request = payment_request(unsigned(&[draft(size)]).encode(), vec![draft(size)]);
@@ -478,7 +483,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x07\x06");
+        assert_eq!(response[..6], *b"HWKS\x08\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -502,7 +507,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x07\x02");
+        assert_eq!(response[..6], *b"HWKS\x08\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -532,14 +537,14 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "2837abbe3355976db7f8d31d4d09c6e015a011e61426c143af20c968a151cbac"
+            "86d27698d405599d70953490c71a39a5c34c946d458ee7efea1c53a190eaef41"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
         };
         assert_eq!(
             hex::encode(review.sighash),
-            "e6260253141d3ff51bedd8f440cff83b4ca2f01dfd6025d331503ce6144825bb"
+            "bc6bcb15d6bf7feaf45b255c831e0e7f3365ba89ad7514bc930759b7943773ac"
         );
         assert_eq!(review.inputs, [70_000, 40_000]);
         assert_eq!(review.outputs.len(), 1);
@@ -557,7 +562,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x07\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x08\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or
@@ -641,9 +646,10 @@ mod tests {
         odd_notes.inputs.push(note(&new_fvk(), 0, 3));
         let mut trailing = honest.clone();
         trailing.push(0);
-        // The flags byte ends the effecting data, before the authorizing data's 36 bytes.
+        // The flags byte comes before two payload hashes, which end the effecting data, and
+        // the authorizing data's 36 bytes.
         let mut software = honest.clone();
-        let flags = software.len() - 37;
+        let flags = software.len() - 37 - 64;
         software[flags] = 0;
 
         for (transaction, notes, why) in [
