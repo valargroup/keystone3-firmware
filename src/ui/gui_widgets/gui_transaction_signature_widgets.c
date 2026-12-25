@@ -27,9 +27,9 @@
 #include "account_manager.h"
 #include "gui_animating_qrcode.h"
 
-// How many times a reply can play in full before the device may lock. Three leaves time to pick up the phone and
+// How many times a reply can play in full before the device may lock. Five leaves time to pick up the phone and
 // for frames the camera misses.
-#define REPLY_PASSES_BEFORE_LOCK 3
+#define REPLY_PASSES_BEFORE_LOCK 5
 // The shortest time before the device may lock on a reply, in ms.
 #define REPLY_MIN_LOCK_TIMEOUT (60 * 1000)
 
