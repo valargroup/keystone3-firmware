@@ -5,7 +5,7 @@
 
 use alloc::{format, string::String, vec, vec::Vec};
 
-use bonsai::v2::PUBLIC_KEY_BYTES;
+use bonsai::v2::{SigningKey, PUBLIC_KEY_BYTES};
 use orchard::{
     hardware_wallet::{
         bonsai_viewing_key, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
@@ -181,15 +181,23 @@ pub fn answer(
         }),
         Checked::Payment(review) => Ok(Response::Payment {
             public_key,
-            signature: key
-                .sign(&review.sighash, BONSAI_V2.context)
-                .map_err(|error| format!("Bonsai signing: {error}"))?
-                .to_vec(),
+            signature: sign(&key, &review.sighash)?,
         }),
     });
     Answer {
         response: response.map(|response| response.encode()),
         rebuilt,
+    }
+}
+
+/// Signs a payment's SigHash. Never inlined: in [`answer`]'s frame, the copies of the
+/// signature would take 27 KB of stack during [`check`] too, and the two together overflow
+/// the 44 KB stack the device signs on.
+#[inline(never)]
+fn sign(key: &SigningKey, sighash: &[u8; 32]) -> Result<Vec<u8>, String> {
+    match &key.sign(sighash, BONSAI_V2.context) {
+        Ok(signature) => Ok(signature.to_vec()),
+        Err(error) => Err(format!("Bonsai signing: {error}")),
     }
 }
 
