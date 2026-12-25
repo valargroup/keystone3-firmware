@@ -79,20 +79,21 @@ pub(crate) struct JoinSplit {
 }
 
 impl JoinSplit {
-    /// The effects of the JoinSplit that `notes` make under `fvk`, and the notes it makes.
+    /// The effects of the JoinSplit that `notes` make, and the notes it makes. Every note it
+    /// spends must be under `fvk`.
     pub(crate) fn rebuild(
         fvk: &FullViewingKey,
         notes: &Notes,
     ) -> Result<(Self, Vec<Note>), String> {
         match notes.inputs.len() {
-            2 => Self::rebuild_sized::<2>(fvk, notes),
-            5 => Self::rebuild_sized::<5>(fvk, notes),
+            2 => Self::rebuild_sized::<2, 2>(fvk, notes),
+            5 => Self::rebuild_sized::<5, 5>(fvk, notes),
             size => Err(format!("no JoinSplit takes {size} notes")),
         }
     }
 
-    /// [`Self::rebuild`] for `N` notes.
-    fn rebuild_sized<const N: usize>(
+    /// [`Self::rebuild`] for `N` notes in and `M` out.
+    fn rebuild_sized<const N: usize, const M: usize>(
         fvk: &FullViewingKey,
         notes: &Notes,
     ) -> Result<(Self, Vec<Note>), String> {
@@ -106,17 +107,25 @@ impl JoinSplit {
         let outputs = outputs
             .try_into()
             .map_err(|_| "a JoinSplit has the wrong number of outputs")?;
-        let rebuilt = JoinSplitNotes::<N>::new(fvk, inputs, outputs)?;
+        let rebuilt = JoinSplitNotes::<N, M>::new(fvk, inputs, outputs)?;
         let effects = Self {
             nullifiers: rebuilt
                 .nullifiers()
                 .map(|nullifier| nullifier.to_bytes())
                 .to_vec(),
-            value_balance: i64::try_from(rebuilt.value_balance())
-                .map_err(|_| "a JoinSplit's value balance is out of range")?,
+            value_balance: rebuilt.value_balance(),
             outputs: rebuilt.outputs().iter().map(Output::encrypt).collect(),
         };
         Ok((effects, rebuilt.outputs().to_vec()))
+    }
+
+    /// How many notes it takes and makes, as two compactSizes.
+    fn size(&self) -> Vec<u8> {
+        [
+            compact_size(self.nullifiers.len() as u64),
+            compact_size(self.outputs.len() as u64),
+        ]
+        .concat()
     }
 }
 
@@ -173,13 +182,14 @@ impl Transaction {
         let anchor = Reader::over(bundle()?).array()?;
         let joinsplits = (0..effecting.compact_size()?)
             .map(|_| {
-                let size = joinsplit_size(effecting.compact_size()?)?;
+                let (inputs, outputs) =
+                    joinsplit_size(effecting.compact_size()?, effecting.compact_size()?)?;
                 Ok(JoinSplit {
-                    nullifiers: (0..size)
+                    nullifiers: (0..inputs)
                         .map(|_| effecting.array())
                         .collect::<Result<_, _>>()?,
                     value_balance: i64::from_le_bytes(effecting.array()?),
-                    outputs: (0..size)
+                    outputs: (0..outputs)
                         .map(|_| effecting.transaction_output())
                         .collect::<Result<_, _>>()?,
                 })
@@ -243,7 +253,7 @@ impl Transaction {
     fn effecting_data(&self) -> Vec<u8> {
         let mut out = compact_size(self.joinsplits.len() as u64);
         for joinsplit in &self.joinsplits {
-            out.extend(compact_size(joinsplit.nullifiers.len() as u64));
+            out.extend(joinsplit.size());
             out.extend(joinsplit.nullifiers.as_flattened());
             out.extend(joinsplit.value_balance.to_le_bytes());
             for output in &joinsplit.outputs {
@@ -336,7 +346,7 @@ impl Transaction {
             for nullifier in &joinsplit.nullifiers {
                 compact.extend(nullifier);
             }
-            rest.extend(compact_size(joinsplit.nullifiers.len() as u64));
+            rest.extend(joinsplit.size());
             rest.extend(joinsplit.value_balance.to_le_bytes());
             for output in &joinsplit.outputs {
                 compact.extend(output.cmx);

@@ -78,9 +78,9 @@ pub struct ReviewedOutput {
     pub address: String,
     /// Its value in zatoshis.
     pub value: u64,
-    /// Whether it pays an internal address of the wallet.
+    /// Whether it pays an internal new address of the wallet.
     pub change: bool,
-    /// Whether it pays an external address of the wallet.
+    /// Whether it pays an external new address of the wallet.
     pub mine: bool,
 }
 
@@ -134,7 +134,7 @@ pub fn answer(
     };
     let response = check(&keys, request).and_then(|checked| match checked {
         Checked::Export => Ok(Response::Export {
-            fvk: keys.fvk.to_bytes(),
+            fvk: old.to_bytes(),
             secret: secrets.device().trapdoor_secret.to_bytes(),
             public_key,
         }),
@@ -184,7 +184,7 @@ fn review(
     }
     let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
-        let (rebuilt, made) = JoinSplit::rebuild(&keys.fvk, notes)?;
+        let (rebuilt, made) = JoinSplit::rebuild(&keys.new, notes)?;
         if rebuilt != *joinsplit {
             return Err("a JoinSplit isn't the one its notes make".into());
         }
@@ -198,7 +198,7 @@ fn review(
         let values = notes.inputs.iter().map(|note| note.value().inner());
         inputs.extend(values.filter(|value| *value != 0));
         for note in made.iter().filter(|note| note.value().inner() != 0) {
-            let scope = keys.fvk.scope_for_address(&note.recipient());
+            let scope = keys.new.scope_for_address(&note.recipient());
             outputs.push(ReviewedOutput {
                 address: address(&note.recipient()),
                 value: note.value().inner(),
@@ -254,6 +254,21 @@ mod tests {
         FullViewingKey::from(Secrets::from_seed(&[byte; 32]).unwrap().spending_key())
     }
 
+    /// Wallet 7's secrets, its key's record and the stored bytes, built once.
+    fn device() -> &'static (Secrets, Record, Vec<u8>) {
+        static DEVICE: OnceLock<(Secrets, Record, Vec<u8>)> = OnceLock::new();
+        DEVICE.get_or_init(|| {
+            let secrets = Secrets::from_seed(&[7; 32]).unwrap();
+            let (record, stored) = Record::create(&secrets);
+            (secrets, record, stored)
+        })
+    }
+
+    /// The viewing key of wallet 7's new addresses.
+    fn new_fvk() -> FullViewingKey {
+        bonsai_viewing_key(&fvk(7), device().1.public_key()).unwrap()
+    }
+
     /// A note of `value` to `fvk`'s first address, with `rho` and `rseed` from `salt`.
     fn note(fvk: &FullViewingKey, value: u64, salt: u8) -> Note {
         let mut rho = [salt; 32];
@@ -275,7 +290,7 @@ mod tests {
     /// ZEC. Of two it pays wallet 9 and keeps the rest as change, and of five it has
     /// zero-value notes in the slots it doesn't use.
     fn draft(size: usize) -> Notes {
-        let ours = fvk(7);
+        let ours = new_fvk();
         let theirs = fvk(9).address_at(0u32, Scope::External);
         let mine = ours.address_at(0u32, Scope::External);
         let change = ours.address_at(0u32, Scope::Internal);
@@ -313,7 +328,7 @@ mod tests {
     fn unsigned(drafts: &[Notes]) -> Transaction {
         let joinsplits: Vec<_> = drafts
             .iter()
-            .map(|notes| JoinSplit::rebuild(&fvk(7), notes).unwrap().0)
+            .map(|notes| JoinSplit::rebuild(&new_fvk(), notes).unwrap().0)
             .collect();
         let released: i64 = joinsplits
             .iter()
@@ -375,8 +390,8 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "2540a60594c7c30139221f53f648a23b5a80e0a6f5c032df57a7d173b4b899c8",
-                "d1a5c516c2eed46f8a82ca73dda8d7e2cadfb6094fc9168a834f1e19622fe4df",
+                "4f6786aee2309bc1d0498c56dda4a16f1a61e84f7712f1f92b8d218abddb7f7c",
+                "7160b7c422a73752635563924fae40ee530b4897b737e62360fe702f987961be",
             ),
             (
                 5,
@@ -387,8 +402,8 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "628df564437584bae84140352942adcc50e1bf88859b0e78955298bf43bbbd1e",
-                "3b153db86f7ce4d3eff2229633039e34fe07748f48e1bbfff353c1267691bdb2",
+                "f2fb10d5ec260b48774312cb900bb0c18a75b450f94fa010de894e006bdeff37",
+                "abb0d849607a59e3557715cf4074ab649d0ae80bcef9ac60afe43f946acd4127",
             ),
         ] {
             let request = payment_request(unsigned(&[draft(size)]).encode(), vec![draft(size)]);
@@ -420,7 +435,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x06\x06");
+        assert_eq!(response[..6], *b"HWKS\x07\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -550,6 +565,8 @@ mod tests {
         let honest = unsigned(&[draft(2)]).encode();
         let mut theirs = draft(2);
         theirs.inputs[1] = note(&fvk(9), 40_000, 2);
+        let mut before_the_switch = draft(2);
+        before_the_switch.inputs[1] = note(&fvk(7), 40_000, 2);
         let mut other_value = draft(2);
         other_value.outputs[0].1 = 40_000;
         let mut adds_value = draft(2);
@@ -559,7 +576,7 @@ mod tests {
         let mut odd_transaction = unsigned(&[draft(2)]);
         odd_transaction.joinsplits[0].nullifiers.push([2; 32]);
         let mut odd_notes = draft(2);
-        odd_notes.inputs.push(note(&fvk(7), 0, 3));
+        odd_notes.inputs.push(note(&new_fvk(), 0, 3));
         let mut trailing = honest.clone();
         trailing.push(0);
         // The flags byte ends the effecting data, before the authorizing data's 36 bytes.
@@ -571,6 +588,11 @@ mod tests {
             (
                 honest.clone(),
                 vec![theirs],
+                "an input note is not for this viewing key",
+            ),
+            (
+                honest.clone(),
+                vec![before_the_switch],
                 "an input note is not for this viewing key",
             ),
             (
@@ -601,12 +623,12 @@ mod tests {
             (
                 odd_transaction.encode(),
                 vec![draft(2)],
-                "no JoinSplit takes 3 notes",
+                "a payment has no 3x2 JoinSplit",
             ),
             (
                 honest.clone(),
                 vec![odd_notes],
-                "no JoinSplit takes 3 notes",
+                "a payment has no 3x2 JoinSplit",
             ),
             (
                 trailing,

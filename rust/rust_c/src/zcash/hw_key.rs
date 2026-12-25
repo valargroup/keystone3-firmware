@@ -26,7 +26,7 @@ mod prover;
 
 #[cfg(not(test))]
 unsafe extern "C" {
-    /// The public key then `r` of the current account's key, or null when unlock didn't open
+    /// The public key then `s` of the current account's key, or null when unlock didn't open
     /// its record.
     fn GetCurrentAccountZcashHwKeyPairing() -> *const u8;
     /// Reads the current account's stored record. Returns 0, or nonzero when it can't.
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn zcash_hw_key_open(
 }
 
 /// Builds the W375 key of the account whose seed is `seed`, which takes seconds, and writes
-/// the record to store to `record` and the public key then `r` to `pairing`. Returns 0, or -1
+/// the record to store to `record` and the public key then `s` to `pairing`. Returns 0, or -1
 /// when the seed or a buffer is unusable.
 #[no_mangle]
 pub unsafe extern "C" fn zcash_hw_key_build(
@@ -110,9 +110,10 @@ pub(super) fn handles(data: &[u8]) -> bool {
     data.starts_with(wire::MAGIC)
 }
 
-/// Checks a request against `account`'s viewing key in `ufvk`, without the seed. Only
-/// account 0 has the key, and only once unlock opened its record. Requests come by QR only:
-/// over USB the device signs on a task with a smaller stack than the W375 signer needs.
+/// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
+/// without the seed. Only account 0 has the key, and only once unlock opened its record.
+/// Requests come by QR only: over USB the device signs on a task with a smaller stack than
+/// the W375 signer needs.
 pub(super) fn check(
     data: &[u8],
     ufvk: &str,
