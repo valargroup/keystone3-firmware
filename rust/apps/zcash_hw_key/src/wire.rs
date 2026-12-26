@@ -1,7 +1,8 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 8), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 9), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
-//! JoinSplit, the full notes the device checks it against.
+//! JoinSplit and each spend of old Orchard notes, the full notes the device checks it
+//! against.
 
 use alloc::{
     format,
@@ -11,7 +12,7 @@ use alloc::{
 
 use bonsai::v2::PUBLIC_KEY_BYTES;
 use orchard::{
-    hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
+    hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_ORCHARD_INPUTS, KEY_SWITCH_OUTPUTS},
     note::{RandomSeed, Rho},
     value::NoteValue,
     Address, Note, NoteVersion,
@@ -19,7 +20,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 8;
+const VERSION: u8 = 9;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -39,6 +40,10 @@ pub struct Notes {
     pub outputs: Vec<(Address, u64, [u8; 32])>,
 }
 
+/// The old Orchard notes that one OrchardRecovery proof spends. Zero-value notes fill the
+/// slots that the wallet leaves over.
+pub type OrchardNotes = [Note; KEY_SWITCH_ORCHARD_INPUTS];
+
 /// What the wallet asks the device.
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -50,6 +55,8 @@ pub enum Request {
         transaction: Vec<u8>,
         /// Each JoinSplit's notes, in the transaction's order.
         notes: Vec<Notes>,
+        /// Each OrchardRecovery proof's notes, in the transaction's order.
+        orchard: Vec<OrchardNotes>,
     },
     /// Sign a payment.
     Payment {
@@ -96,6 +103,7 @@ impl Request {
             KEY_SWITCH_REQUEST => Request::KeySwitch {
                 transaction: reader.bytes()?.to_vec(),
                 notes: reader.notes(true)?,
+                orchard: reader.orchard_notes()?,
             },
             PAYMENT_REQUEST => Request::Payment {
                 transaction: reader.bytes()?.to_vec(),
@@ -237,22 +245,15 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| "invalid address".to_string())
     }
 
-    /// The next full note: raw address, value, `rho` and `rseed`. Every note a request
-    /// spends is an Ironwood (V3) note.
-    fn note(&mut self) -> Result<Note, String> {
+    /// The next full note, of `version`: raw address, value, `rho` and `rseed`.
+    fn note(&mut self, version: NoteVersion) -> Result<Note, String> {
         let address = self.address()?;
         let value = NoteValue::from_raw(u64::from_le_bytes(self.array()?));
         let rho = Option::<Rho>::from(Rho::from_bytes(&self.array()?)).ok_or("invalid rho")?;
         let rseed = Option::<RandomSeed>::from(RandomSeed::from_bytes(self.array()?, &rho))
             .ok_or("invalid rseed")?;
-        Option::from(Note::from_parts(
-            address,
-            value,
-            rho,
-            rseed,
-            NoteVersion::V3,
-        ))
-        .ok_or_else(|| "invalid note".to_string())
+        Option::from(Note::from_parts(address, value, rho, rseed, version))
+            .ok_or_else(|| "invalid note".to_string())
     }
 
     /// The next output's recipient, value and `rseed`.
@@ -276,11 +277,25 @@ impl<'a> Reader<'a> {
                 let (inputs, outputs) = (self.byte()?.into(), self.byte()?.into());
                 let (inputs, outputs) = joinsplit_size(inputs, outputs, key_switch)?;
                 Ok(Notes {
-                    inputs: (0..inputs).map(|_| self.note()).collect::<Result<_, _>>()?,
+                    inputs: (0..inputs)
+                        .map(|_| self.note(NoteVersion::V3))
+                        .collect::<Result<_, _>>()?,
                     outputs: (0..outputs)
                         .map(|_| self.output())
                         .collect::<Result<_, _>>()?,
                 })
+            })
+            .collect()
+    }
+
+    /// The next count, which may be zero, then the notes of each OrchardRecovery proof.
+    fn orchard_notes(&mut self) -> Result<Vec<OrchardNotes>, String> {
+        (0..self.byte()?)
+            .map(|_| {
+                let notes: Vec<_> = (0..KEY_SWITCH_ORCHARD_INPUTS)
+                    .map(|_| self.note(NoteVersion::V2))
+                    .collect::<Result<_, _>>()?;
+                Ok(notes.try_into().expect("one per input"))
             })
             .collect()
     }
@@ -305,9 +320,17 @@ pub(crate) mod tests {
         out.push(VERSION);
         match request {
             Request::Export => out.push(EXPORT_REQUEST),
-            Request::KeySwitch { transaction, notes } => {
+            Request::KeySwitch {
+                transaction,
+                notes,
+                orchard,
+            } => {
                 out.push(KEY_SWITCH_REQUEST);
                 put_transaction(&mut out, transaction, notes);
+                out.push(orchard.len() as u8);
+                for note in orchard.as_flattened() {
+                    put_note(&mut out, note);
+                }
             }
             Request::Payment { transaction, notes } => {
                 out.push(PAYMENT_REQUEST);
@@ -325,10 +348,7 @@ pub(crate) mod tests {
             out.push(notes.inputs.len() as u8);
             out.push(notes.outputs.len() as u8);
             for note in &notes.inputs {
-                out.extend_from_slice(&note.recipient().to_raw_address_bytes());
-                out.extend_from_slice(&note.value().inner().to_le_bytes());
-                out.extend_from_slice(&note.rho().to_bytes());
-                out.extend_from_slice(note.rseed().as_bytes());
+                put_note(out, note);
             }
             for (address, value, rseed) in &notes.outputs {
                 out.extend_from_slice(&address.to_raw_address_bytes());
@@ -338,18 +358,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// Writes a full note.
+    fn put_note(out: &mut Vec<u8>, note: &Note) {
+        out.extend_from_slice(&note.recipient().to_raw_address_bytes());
+        out.extend_from_slice(&note.value().inner().to_le_bytes());
+        out.extend_from_slice(&note.rho().to_bytes());
+        out.extend_from_slice(note.rseed().as_bytes());
+    }
+
     /// The export request is the header and its type, and anything after a request is
     /// refused, as are other versions, unknown types and a payment without JoinSplits.
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x08\x01");
+        assert_eq!(export, b"HWKS\x09\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 7;
+        version[4] = 8;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
@@ -357,7 +385,7 @@ pub(crate) mod tests {
         for bad in [
             &trailing[..],
             &version[..],
-            b"HWKS\x08\x03",
+            b"HWKS\x09\x03",
             &export[..5],
             &empty_payment[..],
         ] {

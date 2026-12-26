@@ -137,8 +137,8 @@ pub(super) fn check(
 }
 
 /// The request in the form of the Zcash transaction screen. A transaction lists the notes
-/// it spends and every output under Ironwood, and a key switch first says what it does.
-/// Pairing says what it shares.
+/// it spends and every output under Ironwood, and a key switch first says what it does and
+/// lists the old Orchard notes it spends under Orchard. Pairing says what it shares.
 pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError> {
     let (review, notice) = match check(data, ufvk, 0, false)? {
         Checked::Export => {
@@ -167,11 +167,14 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
         ),
         Checked::Payment(review) => (review, None),
     };
-    let from = review
-        .inputs
-        .iter()
-        .map(|&value| ParsedFrom::new(None, zec(value), value, true))
-        .collect();
+    let spent = |inputs: &[u64]| {
+        let notes = inputs.iter();
+        notes
+            .map(|&value| ParsedFrom::new(None, zec(value), value, true))
+            .collect()
+    };
+    let orchard = (!review.orchard_inputs.is_empty())
+        .then(|| ParsedOrchard::new(spent(&review.orchard_inputs), Vec::new()));
     let to = review
         .outputs
         .iter()
@@ -199,8 +202,8 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
         .ok_or_else(|| refused("the payment's outputs overflow"))?;
     let mut display = DisplayPczt::from(&ParsedPczt::new(
         None,
-        None,
-        Some(ParsedOrchard::new(from, to)),
+        orchard,
+        Some(ParsedOrchard::new(spent(&review.inputs), to)),
         zec(sent),
         zec(review.fee),
         false,

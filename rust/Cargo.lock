@@ -574,8 +574,8 @@ dependencies = [
  "blake2b_simd",
  "hex",
  "subtle",
- "zakura-orchard 8.0.0-alpha.5",
- "zakura-pasta-curves 8.0.0-alpha.5",
+ "zakura-orchard 8.0.0-alpha.7",
+ "zakura-pasta-curves 8.0.0-alpha.7",
  "zcash_address",
  "zcash_protocol",
  "zeroize",
@@ -587,7 +587,7 @@ dependencies = [
 name = "app_zcash_hw_key_prover"
 version = "0.0.0"
 dependencies = [
- "zakura-orchard 8.0.0-alpha.5",
+ "zakura-orchard 8.0.0-alpha.7",
 ]
 
 [[package]]
@@ -5936,8 +5936,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-bls12-381"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "ff 0.14.0",
  "rand_core 0.10.1",
@@ -5946,8 +5946,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-gadgets"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "arrayvec",
  "bitvec",
@@ -5956,11 +5956,11 @@ dependencies = [
  "ff 0.14.0",
  "group 0.14.0",
  "num-bigint 0.5.1",
- "zakura-halo2-poseidon 8.0.0-alpha.5",
+ "zakura-halo2-poseidon 8.0.0-alpha.7",
  "zakura-halo2-proofs",
  "zakura-hinoki",
- "zakura-pasta-curves 8.0.0-alpha.5",
- "zakura-sinsemilla 8.0.0-alpha.5",
+ "zakura-pasta-curves 8.0.0-alpha.7",
+ "zakura-sinsemilla 8.0.0-alpha.7",
 ]
 
 [[package]]
@@ -5976,29 +5976,29 @@ dependencies = [
 
 [[package]]
 name = "zakura-halo2-poseidon"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "ff 0.14.0",
  "group 0.14.0",
- "zakura-pasta-curves 8.0.0-alpha.5",
+ "zakura-pasta-curves 8.0.0-alpha.7",
 ]
 
 [[package]]
 name = "zakura-halo2-proofs"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "ff 0.14.0",
  "group 0.14.0",
  "rand_core 0.10.1",
- "zakura-pasta-curves 8.0.0-alpha.5",
+ "zakura-pasta-curves 8.0.0-alpha.7",
 ]
 
 [[package]]
 name = "zakura-hinoki"
-version = "0.2.0"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "0.3.0"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "blake2s_simd",
  "blake3",
@@ -6009,7 +6009,7 @@ dependencies = [
  "serde",
  "spin",
  "zakura-halo2-proofs",
- "zakura-pasta-curves 8.0.0-alpha.5",
+ "zakura-pasta-curves 8.0.0-alpha.7",
 ]
 
 [[package]]
@@ -6027,14 +6027,14 @@ dependencies = [
 
 [[package]]
 name = "zakura-jubjub"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "ff 0.14.0",
  "group 0.14.0",
  "rand_core 0.10.1",
  "subtle",
- "zakura-bls12-381 8.0.0-alpha.5",
+ "zakura-bls12-381 8.0.0-alpha.7",
 ]
 
 [[package]]
@@ -6052,8 +6052,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-note-encryption"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "chacha20 0.10.2",
  "chacha20poly1305 0.11.0",
@@ -6088,8 +6088,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-orchard"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "aes 0.9.3",
  "blake2b_simd",
@@ -6106,8 +6106,8 @@ dependencies = [
  "subtle",
  "tracing",
  "zakura-hinoki",
- "zakura-note-encryption 8.0.0-alpha.5",
- "zakura-orchard-legacy 8.0.0-alpha.5",
+ "zakura-note-encryption 8.0.0-alpha.7",
+ "zakura-orchard-legacy 8.0.0-alpha.7",
  "zcash_spec",
  "zeroize",
  "zip32 0.2.1",
@@ -6129,17 +6129,17 @@ dependencies = [
 
 [[package]]
 name = "zakura-orchard-legacy"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "ff 0.14.0",
  "group 0.14.0",
  "zakura-halo2-gadgets",
- "zakura-halo2-poseidon 8.0.0-alpha.5",
+ "zakura-halo2-poseidon 8.0.0-alpha.7",
  "zakura-halo2-proofs",
- "zakura-pasta-curves 8.0.0-alpha.5",
- "zakura-reddsa 8.0.0-alpha.5",
- "zakura-sinsemilla 8.0.0-alpha.5",
+ "zakura-pasta-curves 8.0.0-alpha.7",
+ "zakura-reddsa 8.0.0-alpha.7",
+ "zakura-sinsemilla 8.0.0-alpha.7",
 ]
 
 [[package]]
@@ -6159,8 +6159,8 @@ dependencies = [
 
 [[package]]
 name = "zakura-pasta-curves"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "blake2b_simd",
  "cc",
@@ -6245,15 +6245,15 @@ dependencies = [
 
 [[package]]
 name = "zakura-reddsa"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "blake2b_simd",
  "group 0.14.0",
  "once_cell",
  "rand_core 0.10.1",
- "zakura-jubjub 8.0.0-alpha.5",
- "zakura-pasta-curves 8.0.0-alpha.5",
+ "zakura-jubjub 8.0.0-alpha.7",
+ "zakura-pasta-curves 8.0.0-alpha.7",
 ]
 
 [[package]]
@@ -6308,13 +6308,13 @@ dependencies = [
 
 [[package]]
 name = "zakura-sinsemilla"
-version = "8.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=5e3bc0786df9efcd49b2972ed29c213950077057#5e3bc0786df9efcd49b2972ed29c213950077057"
+version = "8.0.0-alpha.7"
+source = "git+https://github.com/zakura-core/common.git?rev=9d83e6aff56a731c04d0e7402256d79b115eb8da#9d83e6aff56a731c04d0e7402256d79b115eb8da"
 dependencies = [
  "group 0.14.0",
  "once_cell",
  "subtle",
- "zakura-pasta-curves 8.0.0-alpha.5",
+ "zakura-pasta-curves 8.0.0-alpha.7",
 ]
 
 [[package]]

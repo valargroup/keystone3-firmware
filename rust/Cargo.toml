@@ -143,9 +143,9 @@ zcash_protocol = { git = "https://github.com/valargroup/librustzcash.git", rev =
 zcash_transparent = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 # The hardware wallet key switch's types and the device's key switch prover, at the commit
 # the Vizor key switch demo pins.
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "5e3bc0786df9efcd49b2972ed29c213950077057" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "5e3bc0786df9efcd49b2972ed29c213950077057" }
-zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "5e3bc0786df9efcd49b2972ed29c213950077057" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "9d83e6aff56a731c04d0e7402256d79b115eb8da" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "9d83e6aff56a731c04d0e7402256d79b115eb8da" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "9d83e6aff56a731c04d0e7402256d79b115eb8da" }
 # Bonsai v2 (W375) on blake2 0.11.0-pre.4, since bip32 holds digest at 0.11.0-pre.9, with
 # the restore from stored top-tree leaves. v1 is unchanged from 0.4.0.
 zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai.git", rev = "91a037193043fed52145f3a087211125748b22b6" }
