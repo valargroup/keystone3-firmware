@@ -15,7 +15,7 @@ const HEADER: &[u8; 5] = b"ZHWK\x02";
 /// The top tree's leaves a regular W375 key builds.
 const LEAVES: usize = 1 << LIVE_HEIGHT;
 const MAC_BYTES: usize = 32;
-/// The bytes of the values the phone needs at pairing: the public key then `r`.
+/// The bytes of the values the phone needs at pairing: the public key then `s`.
 pub const PAIRING_BYTES: usize = PUBLIC_KEY_BYTES + 32;
 /// The bytes of a stored record: the header, the public key, the top tree's leaves, then the
 /// MAC of all of those.
@@ -109,12 +109,12 @@ impl Record {
         (record, bytes)
     }
 
-    /// What the phone needs to compute this device's key commitment: the public key, then the
-    /// commitment trapdoor `r`.
+    /// What the phone needs beside the viewing key: the public key, which the new addresses
+    /// commit to, then the secret `s` that each key commitment's trapdoor `r` comes from.
     pub fn pairing(&self, secrets: &Secrets) -> [u8; PAIRING_BYTES] {
         let mut out = [0; PAIRING_BYTES];
         out[..PUBLIC_KEY_BYTES].copy_from_slice(&self.public_key);
-        out[PUBLIC_KEY_BYTES..].copy_from_slice(&secrets.device().trapdoor.to_bytes());
+        out[PUBLIC_KEY_BYTES..].copy_from_slice(&secrets.device().trapdoor_secret.to_bytes());
         out
     }
 
@@ -164,7 +164,7 @@ fn mac(secrets: &Secrets, body: &[u8]) -> [u8; MAC_BYTES] {
 mod tests {
     use super::*;
     use bonsai::v2::verify;
-    use orchard::hardware_wallet::{KeyCommitmentTrapdoor, BONSAI_V2};
+    use orchard::hardware_wallet::{TrapdoorSecret, BONSAI_V2};
 
     fn secrets(byte: u8) -> Secrets {
         Secrets::from_seed(&[byte; 64]).unwrap()
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(pairing[..PUBLIC_KEY_BYTES], built.public_key());
         assert_eq!(
             pairing[PUBLIC_KEY_BYTES..],
-            KeyCommitmentTrapdoor::from_spending_key(ours.spending_key()).to_bytes()
+            TrapdoorSecret::from_spending_key(ours.spending_key()).to_bytes()
         );
 
         let (key, rebuilt) = signing_key(&ours, &stored);

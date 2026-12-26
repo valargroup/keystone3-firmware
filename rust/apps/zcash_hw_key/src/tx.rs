@@ -5,17 +5,18 @@
 //! No spec defines a JoinSplit bundle yet. This one follows the Ironwood bundle's shape, and
 //! the bundle type, flags and branch id below are the demo's working values.
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
 use orchard::{
-    hardware_wallet::JoinSplitPublic,
-    note::ExtractedNoteCommitment,
-    note_encryption::{IronwoodDomain, IronwoodNoteEncryption},
+    bundle::commitments::{hash_opaque_payload_hashes, OpaquePayloadHash},
+    hardware_wallet::JoinSplitNotes,
+    keys::{FullViewingKey, OutgoingViewingKey, Scope},
+    note_encryption::JoinSplitOutput,
+    value::NoteValue,
     Note,
 };
-use zcash_note_encryption::Domain;
 
-use crate::wire::Reader;
+use crate::wire::{joinsplit_size, Notes, Reader};
 
 /// The consensus branch id the demo chain runs. No network upgrade carries the JoinSplit
 /// yet, so none has a branch id for it.
@@ -41,26 +42,30 @@ const EMPTY_MEMO: [u8; 512] = {
 };
 
 /// An output note as it goes on chain: its commitment, and the note encrypted to its
-/// recipient as an Ironwood (V3) note plaintext.
+/// recipient as an Ironwood (V3) note plaintext and to its sender.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Output {
     cmx: [u8; 32],
     epk: [u8; 32],
     /// The encrypted note plaintext and memo, 580 bytes.
     enc: Vec<u8>,
+    /// What the sender needs to recover the note, encrypted to the sender, 80 bytes.
+    out: Vec<u8>,
 }
 
 impl Output {
-    /// Encrypts `note` to its recipient with an empty memo and no outgoing key. The
-    /// ephemeral key comes from the note's `rseed` (ZIP 212), so the device and the wallet
-    /// get the same bytes from the same full note.
-    fn encrypt(note: &Note) -> Self {
-        let encryption = IronwoodNoteEncryption::new(None, *note, EMPTY_MEMO);
-        Self {
-            cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
-            epk: IronwoodDomain::epk_bytes(encryption.epk()).0,
-            enc: encryption.encrypt_note_plaintext().0.to_vec(),
-        }
+    /// Encrypts `note` with an empty memo, so that `ovk` recovers it. The ephemeral key
+    /// comes from the note's `rseed` (ZIP 212), so the device and the wallet get the same
+    /// bytes from the same full note.
+    fn encrypt(ovk: &OutgoingViewingKey, note: &Note) -> Result<Self, String> {
+        let output = JoinSplitOutput::rebuild(ovk, *note, EMPTY_MEMO)
+            .map_err(|_| "an output isn't an Ironwood note")?;
+        Ok(Self {
+            cmx: output.cmx().to_bytes(),
+            epk: output.ephemeral_key().0,
+            enc: output.enc_ciphertext().to_vec(),
+            out: output.out_ciphertext().to_vec(),
+        })
     }
 }
 
@@ -68,20 +73,74 @@ impl Output {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct JoinSplit {
     /// The nullifier of each input. Output `i` takes nullifier `i` as its `rho`.
-    pub(crate) nullifiers: [[u8; 32]; 2],
+    pub(crate) nullifiers: Vec<[u8; 32]>,
     /// Inputs minus outputs, in zatoshis.
     pub(crate) value_balance: i64,
-    outputs: [Output; 2],
+    outputs: Vec<Output>,
 }
 
+/// A note a JoinSplit makes, and its scope if it pays an address of the wallet's own.
+pub(crate) type Made = (Note, Option<Scope>);
+
 impl JoinSplit {
-    /// The effects of a JoinSplit with these public inputs that makes `notes`.
-    pub(crate) fn new(public: &JoinSplitPublic, notes: &[Note; 2]) -> Self {
-        Self {
-            nullifiers: public.nullifiers,
-            value_balance: public.value_balance,
-            outputs: notes.each_ref().map(Output::encrypt),
+    /// The effects of the JoinSplit that `notes` make, and the notes it makes. Every note it
+    /// spends must be under `fvk`, whose internal outgoing key recovers change and external
+    /// one the other outputs.
+    pub(crate) fn rebuild(
+        fvk: &FullViewingKey,
+        notes: &Notes,
+    ) -> Result<(Self, Vec<Made>), String> {
+        match notes.inputs.len() {
+            2 => Self::rebuild_sized::<2, 2>(fvk, notes),
+            5 => Self::rebuild_sized::<5, 5>(fvk, notes),
+            size => Err(format!("no JoinSplit takes {size} notes")),
         }
+    }
+
+    /// [`Self::rebuild`] for `N` notes in and `M` out.
+    fn rebuild_sized<const N: usize, const M: usize>(
+        fvk: &FullViewingKey,
+        notes: &Notes,
+    ) -> Result<(Self, Vec<Made>), String> {
+        let inputs = <[Note; N]>::try_from(notes.inputs.as_slice())
+            .map_err(|_| "a JoinSplit has the wrong number of inputs")?;
+        let outputs: Vec<_> = notes
+            .outputs
+            .iter()
+            .map(|&(address, value, rseed)| (address, NoteValue::from_raw(value), rseed))
+            .collect();
+        let outputs = outputs
+            .try_into()
+            .map_err(|_| "a JoinSplit has the wrong number of outputs")?;
+        let rebuilt = JoinSplitNotes::<N, M>::new(fvk, inputs, outputs)?;
+        let made: Vec<_> = rebuilt
+            .outputs()
+            .iter()
+            .map(|note| (*note, fvk.scope_for_address(&note.recipient())))
+            .collect();
+        let effects = Self {
+            nullifiers: rebuilt
+                .nullifiers()
+                .map(|nullifier| nullifier.to_bytes())
+                .to_vec(),
+            value_balance: rebuilt.value_balance(),
+            outputs: made
+                .iter()
+                .map(|(note, scope)| {
+                    Output::encrypt(&fvk.to_ovk(scope.unwrap_or(Scope::External)), note)
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        Ok((effects, made))
+    }
+
+    /// How many notes it takes and makes, as two compactSizes.
+    fn size(&self) -> Vec<u8> {
+        [
+            compact_size(self.nullifiers.len() as u64),
+            compact_size(self.outputs.len() as u64),
+        ]
+        .concat()
     }
 }
 
@@ -94,6 +153,10 @@ pub(crate) struct Transaction {
     pub(crate) fee: u64,
     /// The JoinSplits' effects.
     pub(crate) joinsplits: Vec<JoinSplit>,
+    /// The hash of each output's opaque payload, in order. The device signs these without
+    /// the payloads, which aren't made from the notes and can't change who is paid or how
+    /// much.
+    pub(crate) payload_hashes: Vec<OpaquePayloadHash>,
     /// The tree root every JoinSplit proves against. Authorizing data, so the SigHash
     /// doesn't cover it.
     pub(crate) anchor: [u8; 32],
@@ -136,16 +199,30 @@ impl Transaction {
         let anchor = Reader::over(bundle()?).array()?;
         let joinsplits = (0..effecting.compact_size()?)
             .map(|_| {
+                let (inputs, outputs) =
+                    joinsplit_size(effecting.compact_size()?, effecting.compact_size()?)?;
                 Ok(JoinSplit {
-                    nullifiers: [effecting.array()?, effecting.array()?],
+                    nullifiers: (0..inputs)
+                        .map(|_| effecting.array())
+                        .collect::<Result<_, _>>()?,
                     value_balance: i64::from_le_bytes(effecting.array()?),
-                    outputs: [effecting.output()?, effecting.output()?],
+                    outputs: (0..outputs)
+                        .map(|_| effecting.transaction_output())
+                        .collect::<Result<_, _>>()?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
         if effecting.byte()? != PAYMENT_FLAGS {
             return Err("not a hardware wallet payment".into());
         }
+        let payload_hashes = joinsplits
+            .iter()
+            .flat_map(|joinsplit| &joinsplit.outputs)
+            .map(|_| {
+                let hash = OpaquePayloadHash::from_bytes(effecting.take(32)?);
+                hash.ok_or_else(|| "a payload hash isn't 32 bytes".into())
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         joinsplits
             .iter()
             .try_fold(0i64, |sum, joinsplit| {
@@ -156,6 +233,7 @@ impl Transaction {
             expiry_height,
             fee,
             joinsplits,
+            payload_hashes,
             anchor,
         };
         // Everything the parse skipped or didn't check, such as a bundle's type, the value
@@ -166,7 +244,8 @@ impl Transaction {
         Ok(transaction)
     }
 
-    /// The transaction's bytes before its JoinSplit proofs are in, as a v7 transaction.
+    /// The transaction's bytes before its JoinSplit proofs are in, as a v7 transaction with
+    /// the hash of each opaque payload in place of the payload.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend(HEADER.to_le_bytes());
@@ -188,19 +267,24 @@ impl Transaction {
         out
     }
 
-    /// The bundle's effecting data: the JoinSplits, then the flags.
+    /// The bundle's effecting data: the JoinSplits, the flags, then the payload hashes.
     fn effecting_data(&self) -> Vec<u8> {
         let mut out = compact_size(self.joinsplits.len() as u64);
         for joinsplit in &self.joinsplits {
+            out.extend(joinsplit.size());
             out.extend(joinsplit.nullifiers.as_flattened());
             out.extend(joinsplit.value_balance.to_le_bytes());
             for output in &joinsplit.outputs {
                 out.extend(output.cmx);
                 out.extend(output.epk);
                 out.extend(&output.enc);
+                out.extend(&output.out);
             }
         }
         out.push(PAYMENT_FLAGS);
+        for hash in &self.payload_hashes {
+            out.extend(hash.as_bytes());
+        }
         out
     }
 
@@ -269,13 +353,14 @@ impl Transaction {
     }
 
     /// The bundle's effects digest, shaped like the Ironwood bundle's (ZIP 248 T.3.4): the
-    /// compact parts, the memos, the rest, then the flags.
+    /// compact parts, the memos, the rest, the flags, then the payloads.
     fn effects_digest(&self) -> [u8; 32] {
         let (mut compact, mut memos, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for joinsplit in &self.joinsplits {
             for nullifier in &joinsplit.nullifiers {
                 compact.extend(nullifier);
             }
+            rest.extend(joinsplit.size());
             rest.extend(joinsplit.value_balance.to_le_bytes());
             for output in &joinsplit.outputs {
                 compact.extend(output.cmx);
@@ -283,8 +368,15 @@ impl Transaction {
                 compact.extend(&output.enc[..52]);
                 memos.extend(&output.enc[52..564]);
                 rest.extend(&output.enc[564..]);
+                rest.extend(&output.out);
             }
         }
+        let outputs = self
+            .joinsplits
+            .iter()
+            .map(|joinsplit| joinsplit.outputs.len());
+        let payloads = hash_opaque_payload_hashes(&self.payload_hashes, outputs.sum())
+            .expect("a transaction has outputs and a payload hash for each");
         hash(
             b"ZTxIdIrnJSpl_Hsh",
             &[
@@ -292,18 +384,20 @@ impl Transaction {
                 &hash(b"ZTxIdIrnJSplMHsh", &[&memos]),
                 &hash(b"ZTxIdIrnJSplNHsh", &[&rest]),
                 &[PAYMENT_FLAGS],
+                payloads.as_bytes(),
             ],
         )
     }
 }
 
 impl Reader<'_> {
-    /// The next output: its commitment, ephemeral key and 580-byte ciphertext.
-    fn output(&mut self) -> Result<Output, String> {
+    /// The next output: its commitment, ephemeral key and two ciphertexts.
+    fn transaction_output(&mut self) -> Result<Output, String> {
         Ok(Output {
             cmx: self.array()?,
             epk: self.array()?,
             enc: self.take(580)?.to_vec(),
+            out: self.take(80)?.to_vec(),
         })
     }
 }

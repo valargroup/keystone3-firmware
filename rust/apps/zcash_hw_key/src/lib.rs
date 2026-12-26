@@ -1,9 +1,10 @@
 //! The Keystone side of the hardware wallet key switch.
 //!
-//! A hardware wallet can't make the Ironwood JoinSplit ZKP, which needs `sk`. So once per
-//! wallet it moves spending authority from `sk` to a W375 Bonsai key in a key switch, and
-//! then signs each payment with that key. The device derives the key from its seed, and with
-//! it `r`, the trapdoor of the key commitment the switch registers ([`Secrets`]).
+//! A hardware wallet can't make the Ironwood JoinSplit ZKP, which needs `sk`. So its new
+//! addresses commit to a W375 Bonsai key, whose signature spends their notes. A key switch
+//! moves the notes at its old addresses to a new one, and then it signs each payment with
+//! that key. The device derives the key from its seed, and with it `s`, the secret that the
+//! trapdoor `r` of each key switch's key commitment comes from ([`Secrets`]).
 //!
 //! Building the W375 key takes about 6 s on a Keystone, nearly all of it the top tree's
 //! leaves. So the device builds it once and stores its public part, MAC'd under a key from

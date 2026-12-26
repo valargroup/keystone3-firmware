@@ -12,14 +12,22 @@ pub const COIN_TYPE: u32 = 133;
 /// The `PRF^expand_sk` domain of the key that MACs the stored [`Record`](crate::Record).
 /// Device-local, so no spec needs to assign it, but it must not collide with any other
 /// `PRF^expand_sk` input. orchard's key switch takes 0xF0 and 0xF1 for the Bonsai key's
-/// inputs and 0xFD and 0xFE for the key commitment.
+/// inputs and 0xFC, 0xFD and 0xFE for the key commitment.
 const RECORD_MAC_DOMAIN: u8 = 0xf2;
 
 /// The account's spending key, from which the device derives everything else for the key
-/// switch: the Bonsai key's inputs and `r` with orchard's [`DeviceSecrets`], and the record's
+/// switch: the Bonsai key's inputs and `s` with orchard's [`DeviceSecrets`], and the record's
 /// MAC key.
 pub struct Secrets {
     sk: SpendingKey,
+}
+
+impl Drop for Secrets {
+    /// Wipes the spending key, which orchard's type doesn't do itself.
+    fn drop(&mut self) {
+        // SAFETY: the key is 32 plain bytes, which nothing reads after this.
+        unsafe { zeroize::zeroize_flat_type(&mut self.sk) }
+    }
 }
 
 impl Secrets {
@@ -35,7 +43,7 @@ impl Secrets {
         &self.sk
     }
 
-    /// The Bonsai key's secret input, its public seed, and `r`.
+    /// The Bonsai key's secret input, its public seed, and the trapdoor secret `s`.
     pub(crate) fn device(&self) -> DeviceSecrets {
         DeviceSecrets::derive(&self.sk)
     }
