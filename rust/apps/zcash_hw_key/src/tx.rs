@@ -1,22 +1,26 @@
 //! The unsigned transaction a request carries, as the device parses it and computes its
 //! txid and SigHash: a v7 transaction (ZIP 248) with one JoinSplit bundle and a fee, as the
-//! Vizor key switch demo's wallet and node encode it.
+//! Vizor key switch demo's wallet and node encode it. A key switch that spends old Orchard
+//! notes has an OrchardRecovery bundle too.
 //!
-//! No spec defines a JoinSplit bundle yet. This one follows the Ironwood bundle's shape, and
-//! the bundle type, flags and branch id below are the demo's working values.
+//! No spec defines these bundles yet. The JoinSplit's follows the Ironwood bundle's shape, and
+//! the bundle types, flags and branch id below are the demo's working values.
 
 use alloc::{format, string::String, vec, vec::Vec};
 
 use orchard::{
     bundle::commitments::{hash_opaque_payload_hashes, OpaquePayloadHash},
-    hardware_wallet::{JoinSplitNotes, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
+    hardware_wallet::{
+        JoinSplitNotes, OrchardRecoveryNotes, KEY_SWITCH_INPUTS, KEY_SWITCH_ORCHARD_INPUTS,
+        KEY_SWITCH_OUTPUTS,
+    },
     keys::{FullViewingKey, OutgoingViewingKey, Scope},
     note_encryption::JoinSplitOutput,
     value::NoteValue,
     Note,
 };
 
-use crate::wire::{joinsplit_size, Notes, Reader};
+use crate::wire::{joinsplit_size, Notes, OrchardNotes, Reader};
 
 /// The consensus branch id the demo chain runs. No network upgrade carries the JoinSplit
 /// yet, so none has a branch id for it.
@@ -24,6 +28,8 @@ const CONSENSUS_BRANCH_ID: u32 = 0x4a53_0001;
 /// The JoinSplit bundle's v7 type and variant: an Ironwood (type 4) variant after the opaque
 /// payload draft's variant 2.
 const JOINSPLIT_BUNDLE: (u64, u64) = (4, 3);
+/// The OrchardRecovery bundle's v7 type and variant: an Orchard (type 3) variant.
+const ORCHARD_BUNDLE: (u64, u64) = (3, 3);
 /// ZIP 248's fee bundle.
 const FEE_BUNDLE: (u64, u64) = (5, 0);
 /// The bundle's flags byte for a payment: bit 0 marks the hardware wallet statements.
@@ -151,15 +157,56 @@ impl JoinSplit {
     }
 }
 
-/// A v7 transaction with one JoinSplit bundle and a fee, before its proofs are in.
+/// One OrchardRecovery proof's effects: the old Orchard notes it spends. It makes none, so
+/// its value goes to the JoinSplits.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OrchardSpend {
+    /// What each input reveals.
+    pub(crate) nullifiers: [[u8; 32]; KEY_SWITCH_ORCHARD_INPUTS],
+    /// The value of the inputs, in zatoshis.
+    pub(crate) value_balance: i64,
+}
+
+impl OrchardSpend {
+    /// The effects of the proof that spends `notes`, which must be under `fvk`.
+    pub(crate) fn rebuild(fvk: &FullViewingKey, notes: &OrchardNotes) -> Result<Self, String> {
+        let rebuilt = OrchardRecoveryNotes::new(fvk, *notes)?;
+        Ok(Self {
+            nullifiers: rebuilt.nullifiers().map(|nullifier| nullifier.to_bytes()),
+            value_balance: rebuilt.value_balance(),
+        })
+    }
+
+    /// Its effecting data: what each input reveals, then its value balance.
+    fn encode(&self) -> Vec<u8> {
+        let mut out = self.nullifiers.as_flattened().to_vec();
+        out.extend(self.value_balance.to_le_bytes());
+        out
+    }
+}
+
+/// The OrchardRecovery bundle of a key switch.
+#[derive(Debug)]
+pub(crate) struct OrchardBundle {
+    /// Each proof's effects.
+    pub(crate) spends: Vec<OrchardSpend>,
+    /// The root of the Orchard pool's tree that every proof proves against. Authorizing
+    /// data, like the JoinSplits' anchor.
+    pub(crate) anchor: [u8; 32],
+}
+
+/// A v7 transaction before its proofs are in: one JoinSplit bundle, a fee and, in a key
+/// switch, the old Orchard notes it spends.
 #[derive(Debug)]
 pub(crate) struct Transaction {
     /// The last height it may be mined at.
     pub(crate) expiry_height: u32,
     /// The key commitment C of a key switch, or `None` for a payment.
     pub(crate) commitment: Option<[u8; 64]>,
-    /// The fee, which the JoinSplits' value balances pay.
+    /// The fee, which the value balances pay.
     pub(crate) fee: u64,
+    /// The old Orchard notes that a key switch spends, if any.
+    pub(crate) orchard: Option<OrchardBundle>,
     /// The JoinSplits' effects.
     pub(crate) joinsplits: Vec<JoinSplit>,
     /// The hash of each output's opaque payload, in order. The device signs these without
@@ -195,17 +242,36 @@ impl Transaction {
                     .ok_or("the fee is negative")?;
             }
         }
-        // The effecting and the authorizing data each hold one bundle: a count, the bundle's
-        // type and variant, and its length-prefixed data.
-        let mut bundle = || -> Result<_, String> {
-            for _ in 0..3 {
-                reader.compact_size()?;
-            }
-            let len = reader.compact_size()?;
-            reader.take(usize::try_from(len).map_err(|_| "a bundle is too long")?)
+        // The effecting and the authorizing data each hold a count and then the bundles, each
+        // as its type and variant and its length-prefixed data. The JoinSplits' comes last.
+        let mut bundles = || -> Result<_, String> {
+            let count = reader.compact_size()?;
+            let mut bundle = || -> Result<_, String> {
+                for _ in 0..2 {
+                    reader.compact_size()?;
+                }
+                let len = reader.compact_size()?;
+                reader.take(usize::try_from(len).map_err(|_| "a bundle is too long")?)
+            };
+            Ok(match (count, key_switch) {
+                (1, _) => (None, bundle()?),
+                (2, true) => (Some(bundle()?), bundle()?),
+                _ => return Err("the transaction has a bundle that it can't have".into()),
+            })
         };
-        let mut effecting = Reader::over(bundle()?);
-        let anchor = Reader::over(bundle()?).array()?;
+        let (orchard, effecting) = bundles()?;
+        let (orchard_anchor, anchor) = bundles()?;
+        let mut effecting = Reader::over(effecting);
+        let anchor = Reader::over(anchor).array()?;
+        let orchard = orchard
+            .zip(orchard_anchor)
+            .map(|(spends, anchor)| {
+                Ok::<_, String>(OrchardBundle {
+                    spends: Reader::over(spends).orchard_spends()?,
+                    anchor: Reader::over(anchor).array()?,
+                })
+            })
+            .transpose()?;
         let joinsplits = (0..effecting.compact_size()?)
             .map(|_| {
                 let (inputs, outputs) = (effecting.compact_size()?, effecting.compact_size()?);
@@ -234,20 +300,21 @@ impl Transaction {
                 hash.ok_or_else(|| "a payload hash isn't 32 bytes".into())
             })
             .collect::<Result<Vec<_>, String>>()?;
-        joinsplits
-            .iter()
-            .try_fold(0i64, |sum, joinsplit| {
-                sum.checked_add(joinsplit.value_balance)
-            })
-            .ok_or("the value balances overflow")?;
         let transaction = Self {
             expiry_height,
             commitment,
             fee,
+            orchard,
             joinsplits,
             payload_hashes,
             anchor,
         };
+        // `encode` sums the balances of each pool.
+        for balances in transaction.balances() {
+            (balances.iter())
+                .try_fold(0i64, |sum, &balance| sum.checked_add(balance))
+                .ok_or("the value balances overflow")?;
+        }
         // Everything the parse skipped or didn't check, such as a bundle's type, the value
         // pool deltas and trailing bytes, must be as `encode` writes it.
         if transaction.encode() != bytes {
@@ -276,16 +343,28 @@ impl Transaction {
             // The authorization proof's length, while it's empty.
             authorizing.push(0);
         }
-        for data in [self.effecting_data(), authorizing] {
-            out.extend(compact_size(1));
-            out.extend(bundle_id(JOINSPLIT_BUNDLE));
-            out.extend(compact_size(data.len() as u64));
-            out.extend(data);
+        let orchard = self.orchard.as_ref();
+        for (orchard, joinsplits) in [
+            (
+                orchard.map(OrchardBundle::effecting_data),
+                self.effecting_data(),
+            ),
+            (orchard.map(|bundle| bundle.anchor.to_vec()), authorizing),
+        ] {
+            let orchard = orchard.map(|data| (ORCHARD_BUNDLE, data));
+            let bundles = orchard.into_iter().chain([(JOINSPLIT_BUNDLE, joinsplits)]);
+            out.extend(compact_size(bundles.clone().count() as u64));
+            for (bundle, data) in bundles {
+                out.extend(bundle_id(bundle));
+                out.extend(compact_size(data.len() as u64));
+                out.extend(data);
+            }
         }
         out
     }
 
-    /// The bundle's effecting data: the JoinSplits, the flags and C, then the payload hashes.
+    /// The JoinSplit bundle's effecting data: the JoinSplits, the flags and C, then the
+    /// payload hashes.
     fn effecting_data(&self) -> Vec<u8> {
         let mut out = compact_size(self.joinsplits.len() as u64);
         for joinsplit in &self.joinsplits {
@@ -331,8 +410,13 @@ impl Transaction {
             deltas.extend(compact_size(variant));
             deltas.extend(value.to_le_bytes());
         }
-        let mut bundle = bundle_id(JOINSPLIT_BUNDLE);
-        bundle.extend(self.effects_digest());
+        let mut bundles = Vec::new();
+        if let Some(orchard) = &self.orchard {
+            bundles.extend(bundle_id(ORCHARD_BUNDLE));
+            bundles.extend(orchard.effects_digest());
+        }
+        bundles.extend(bundle_id(JOINSPLIT_BUNDLE));
+        bundles.extend(self.effects_digest());
         let mut personal = *b"ZcashTxHash_\0\0\0\0";
         personal[12..].copy_from_slice(&CONSENSUS_BRANCH_ID.to_le_bytes());
         hash(
@@ -340,13 +424,14 @@ impl Transaction {
             &[
                 &header,
                 &hash(b"ZTxIdVPDeltaHash", &[&deltas]),
-                &hash(b"ZTxIdEffBnd_Hash", &[&bundle]),
+                &hash(b"ZTxIdEffBnd_Hash", &[&bundles]),
             ],
         )
     }
 
-    /// The SigHash that the JoinSplit proofs and the device's signature bind: ZIP 248's
-    /// variant 0 signature digest for the JoinSplit bundle, with an empty signature context.
+    /// The SigHash that every proof and the device's signature bind: ZIP 248's variant 0
+    /// signature digest for the JoinSplit bundle, with an empty signature context. The txid
+    /// in it covers the effects of the OrchardRecovery bundle too.
     pub(crate) fn sighash(&self) -> [u8; 32] {
         hash(
             b"ZcashSigHash_v7_",
@@ -362,15 +447,23 @@ impl Transaction {
         )
     }
 
+    /// The value balance of each OrchardRecovery proof, and of each JoinSplit.
+    pub(crate) fn balances(&self) -> [Vec<i64>; 2] {
+        let orchard = self.orchard.iter().flat_map(|bundle| &bundle.spends);
+        [
+            orchard.map(|spend| spend.value_balance).collect(),
+            (self.joinsplits.iter())
+                .map(|joinsplit| joinsplit.value_balance)
+                .collect(),
+        ]
+    }
+
     /// The nonzero value pool deltas, in bundle type order.
     fn value_pool_deltas(&self) -> Vec<((u64, u64), i64)> {
-        let released = self
-            .joinsplits
-            .iter()
-            .map(|joinsplit| joinsplit.value_balance)
-            .sum();
+        let [orchard, joinsplits] = self.balances().map(|balances| balances.iter().sum());
         [
-            (JOINSPLIT_BUNDLE, released),
+            (ORCHARD_BUNDLE, orchard),
+            (JOINSPLIT_BUNDLE, joinsplits),
             (FEE_BUNDLE, -(self.fee as i64)),
         ]
         .into_iter()
@@ -378,8 +471,8 @@ impl Transaction {
         .collect()
     }
 
-    /// The bundle's effects digest, shaped like the Ironwood bundle's (ZIP 248 T.3.4): the
-    /// compact parts, the memos, the rest, the flags and C, then the payloads.
+    /// The JoinSplit bundle's effects digest, shaped like the Ironwood bundle's (ZIP 248
+    /// T.3.4): the compact parts, the memos, the rest, the flags and C, then the payloads.
     fn effects_digest(&self) -> [u8; 32] {
         let (mut compact, mut memos, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for joinsplit in &self.joinsplits {
@@ -416,7 +509,38 @@ impl Transaction {
     }
 }
 
+impl OrchardBundle {
+    /// The bundle's effecting data: the proofs' effects.
+    fn effecting_data(&self) -> Vec<u8> {
+        let mut out = compact_size(self.spends.len() as u64);
+        out.extend(self.spends.iter().flat_map(OrchardSpend::encode));
+        out
+    }
+
+    /// The bundle's effects digest.
+    fn effects_digest(&self) -> [u8; 32] {
+        let spends: Vec<_> = self.spends.iter().flat_map(OrchardSpend::encode).collect();
+        hash(b"ZTxIdOrchRecHash", &[&spends])
+    }
+}
+
 impl Reader<'_> {
+    /// The next count of OrchardRecovery proofs, then the effects of each.
+    fn orchard_spends(&mut self) -> Result<Vec<OrchardSpend>, String> {
+        (0..self.compact_size()?)
+            .map(|_| {
+                let mut nullifiers = [[0; 32]; KEY_SWITCH_ORCHARD_INPUTS];
+                for nullifier in &mut nullifiers {
+                    *nullifier = self.array()?;
+                }
+                Ok(OrchardSpend {
+                    nullifiers,
+                    value_balance: i64::from_le_bytes(self.array()?),
+                })
+            })
+            .collect()
+    }
+
     /// The next output: its commitment, ephemeral key and two ciphertexts.
     fn transaction_output(&mut self) -> Result<Output, String> {
         Ok(Output {

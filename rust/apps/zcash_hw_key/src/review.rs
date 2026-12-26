@@ -1,6 +1,6 @@
 //! What the device checks before it answers a request, and its answer. It trusts nothing
-//! the wallet computed: it parses the transaction, rebuilds each JoinSplit from its full
-//! notes and refuses one that differs, so the nullifiers, values, commitments and
+//! the wallet computed: it parses the transaction, rebuilds each JoinSplit and each spend of
+//! old Orchard notes from the full notes and refuses one that differs, so the nullifiers, values, commitments and
 //! ciphertexts it signs are the ones it shows, and it computes the txid and SigHash itself.
 
 use alloc::{format, string::String, vec, vec::Vec};
@@ -13,15 +13,15 @@ use orchard::{
     },
     keys::{FullViewingKey, Scope, SpendingKey},
     note::Nullifier,
-    Address,
+    Address, Note,
 };
 use zcash_address::unified::{self, Encoding};
 use zcash_protocol::consensus::NetworkType;
 
 use crate::{
     signing_key,
-    tx::{JoinSplit, Transaction},
-    wire::{Notes, Request, Response},
+    tx::{JoinSplit, OrchardSpend, Transaction},
+    wire::{Notes, OrchardNotes, Request, Response},
     Rebuilt, Secrets, PAIRING_BYTES,
 };
 
@@ -88,11 +88,13 @@ pub enum Checked {
 
 /// A transaction as the device shows it before it answers.
 pub struct Review {
-    /// The value of each note it spends, all the wallet's, but the zero-value ones.
+    /// The value of each Ironwood note it spends, all the wallet's, but the zero-value ones.
     pub inputs: Vec<u64>,
+    /// The same for the old Orchard notes that a key switch spends.
+    pub orchard_inputs: Vec<u64>,
     /// Each output with value.
     pub outputs: Vec<ReviewedOutput>,
-    /// What the JoinSplits release that no output takes.
+    /// What it spends that no output takes.
     pub fee: u64,
     sighash: [u8; 32],
 }
@@ -114,8 +116,12 @@ pub struct ReviewedOutput {
 pub fn check(keys: &Keys, request: &[u8]) -> Result<Checked, String> {
     match Request::decode(request)? {
         Request::Export => Ok(Checked::Export),
-        Request::KeySwitch { transaction, notes } => {
-            let (transaction, review) = review(keys, &transaction, &notes, true)?;
+        Request::KeySwitch {
+            transaction,
+            notes,
+            orchard,
+        } => {
+            let (transaction, review) = review(keys, &transaction, &notes, Some(&orchard))?;
             // `review` computed this nullifier from the notes.
             let first = transaction.joinsplits[0].nullifiers[0];
             let first = Option::from(Nullifier::from_bytes(&first)).ok_or("invalid nullifier")?;
@@ -126,7 +132,7 @@ pub fn check(keys: &Keys, request: &[u8]) -> Result<Checked, String> {
             Ok(Checked::KeySwitch { review, extra })
         }
         Request::Payment { transaction, notes } => {
-            let (_, review) = review(keys, &transaction, &notes, false)?;
+            let (_, review) = review(keys, &transaction, &notes, None)?;
             Ok(Checked::Payment(review))
         }
     }
@@ -201,22 +207,42 @@ fn sign(key: &SigningKey, sighash: &[u8; 32]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Parses the key switch, or payment if not `key_switch`, checks each JoinSplit against its
-/// notes and computes the SigHash. Refuses an input that isn't at the wallet's old addresses
-/// for a key switch or its new ones for a payment, a JoinSplit that isn't the one its notes
-/// make, a note spent twice, JoinSplits that add value to the pool and a fee they don't
-/// release.
+/// Parses a key switch that spends the `orchard` notes, or a payment if that's `None`, checks
+/// each JoinSplit and each spend of Orchard notes against its notes and computes the SigHash.
+/// Refuses an input that isn't at the wallet's old addresses for a key switch or its new ones
+/// for a payment, a JoinSplit or spend that isn't the one its notes make, a note spent twice,
+/// a transaction that adds value to the pools and a fee that isn't what they release.
 fn review(
     keys: &Keys,
     transaction: &[u8],
     notes: &[Notes],
-    key_switch: bool,
+    orchard: Option<&[OrchardNotes]>,
 ) -> Result<(Transaction, Review), String> {
-    let transaction = Transaction::parse(transaction, key_switch)?;
-    let from = if key_switch { &keys.old } else { &keys.new };
-    if notes.len() != transaction.joinsplits.len() {
-        return Err("the notes are not for the transaction's JoinSplits".into());
+    let transaction = Transaction::parse(transaction, orchard.is_some())?;
+    let from = if orchard.is_some() {
+        &keys.old
+    } else {
+        &keys.new
+    };
+    let orchard = orchard.unwrap_or_default();
+    let spends = (transaction.orchard.as_ref()).map_or(&[][..], |bundle| &bundle.spends);
+    if notes.len() != transaction.joinsplits.len() || orchard.len() != spends.len() {
+        return Err("the notes are not for the transaction's proofs".into());
     }
+    let (mut nullifiers, mut orchard_inputs) = (Vec::new(), Vec::new());
+    for (spend, notes) in spends.iter().zip(orchard) {
+        if OrchardSpend::rebuild(from, notes)? != *spend {
+            return Err("a spend of Orchard notes isn't the one its notes make".into());
+        }
+        for nullifier in spend.nullifiers {
+            if nullifiers.contains(&nullifier) {
+                return Err("the transaction spends a note twice".into());
+            }
+            nullifiers.push(nullifier);
+        }
+        orchard_inputs.extend(values(notes));
+    }
+    // Each pool has its own nullifiers.
     let (mut nullifiers, mut inputs, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
     for (joinsplit, notes) in transaction.joinsplits.iter().zip(notes) {
         let (rebuilt, made) = JoinSplit::rebuild(from, &keys.new, notes)?;
@@ -229,9 +255,7 @@ fn review(
             }
             nullifiers.push(nullifier);
         }
-        // Zero-value notes only fill the slots that a JoinSplit's size leaves over.
-        let values = notes.inputs.iter().map(|note| note.value().inner());
-        inputs.extend(values.filter(|value| *value != 0));
+        inputs.extend(values(&notes.inputs));
         for (note, scope) in made.iter().filter(|(note, _)| note.value().inner() != 0) {
             outputs.push(ReviewedOutput {
                 address: address(&note.recipient()),
@@ -241,22 +265,30 @@ fn review(
             });
         }
     }
-    let released: i128 = transaction
-        .joinsplits
-        .iter()
-        .map(|joinsplit| i128::from(joinsplit.value_balance))
-        .sum();
-    let released = u64::try_from(released).map_err(|_| "the JoinSplits add value to the pool")?;
+    // The JoinSplits put what leaves the Orchard pool into Ironwood notes, so only the sum
+    // over both pools can't be negative.
+    let balances = transaction.balances();
+    let released: i128 = balances.iter().flatten().copied().map(i128::from).sum();
+    let released =
+        u64::try_from(released).map_err(|_| "the transaction adds value to the pools")?;
     if released != transaction.fee {
-        return Err("the fee isn't what the JoinSplits release".into());
+        return Err("the fee isn't what the pools release".into());
     }
     let review = Review {
         inputs,
+        orchard_inputs,
         outputs,
         fee: transaction.fee,
         sighash: transaction.sighash(),
     };
     Ok((transaction, review))
+}
+
+/// The values of `notes` but the zero-value ones, which only fill the slots that a proof's size
+/// leaves over.
+fn values(notes: &[Note]) -> impl Iterator<Item = u64> + '_ {
+    let values = notes.iter().map(|note| note.value().inner());
+    values.filter(|value| *value != 0)
 }
 
 /// A recipient as a Mainnet unified address with its one shielded receiver.
@@ -276,7 +308,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::{wire::tests::encode, Record};
+    use crate::{tx::OrchardBundle, wire::tests::encode, Record};
     use orchard::{
         bundle::commitments::OpaquePayloadHash,
         hardware_wallet::KEY_SWITCH_INPUTS,
@@ -321,6 +353,16 @@ mod tests {
             NoteVersion::V3,
         )
         .unwrap()
+    }
+
+    /// Wallet 7's old Orchard notes for one proof: two with value, and zero-value ones.
+    fn orchard_draft() -> OrchardNotes {
+        let mut salts = 21..;
+        [60_000, 30_000, 0, 0, 0, 0, 0, 0].map(|value| {
+            let note = note(&fvk(7), value, salts.next().unwrap());
+            let (recipient, value) = (note.recipient(), note.value());
+            Note::from_parts(recipient, value, note.rho(), *note.rseed(), NoteVersion::V2).unwrap()
+        })
     }
 
     /// The viewing key wallet 7 spends a JoinSplit's `size` notes under.
@@ -392,6 +434,7 @@ mod tests {
             expiry_height: 1_000,
             commitment: None,
             fee: released.max(0) as u64,
+            orchard: None,
             joinsplits,
             payload_hashes: (11u8..)
                 .take(outputs)
@@ -438,7 +481,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "57abe3ce671f37637a6ab5035f816ca993f3d5446fd7d3bc9049a10ef617a87c",
+                "9eb8dc19ed08efbbb3bf82767e51ca897c745c76ca0b6e504e9238a9945d703e",
                 "b87a7cd474c0ec4d34220c2ea52dbda0a65b687d136192d89e8fbabe4cd14f26",
             ),
             (
@@ -450,7 +493,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "3fd0cfabeffc6e2fccdbe0352e7af2c2c212985a43429432d4249693c6014e3f",
+                "248012bfdd053da397870c25b32d1a5592de28fff30958406bbf703971ac80e4",
                 "acfa3e75531e734fa1681da281f685998c766b3d1b4808dd32b3c8828af16f4c",
             ),
         ] {
@@ -483,7 +526,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x08\x06");
+        assert_eq!(response[..6], *b"HWKS\x09\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -507,7 +550,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x08\x02");
+        assert_eq!(response[..6], *b"HWKS\x09\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -523,7 +566,129 @@ mod tests {
         encode(&Request::KeySwitch {
             transaction: transaction.encode(),
             notes: vec![notes.clone()],
+            orchard: Vec::new(),
         })
+    }
+
+    /// A key switch of [`draft`]'s Ironwood notes and the `orchard` ones, whose change takes
+    /// both less the fee, under the Orchard anchor `[2; 32]`, and the notes of its JoinSplit.
+    fn with_orchard(orchard: &[OrchardNotes]) -> (Transaction, Notes) {
+        let mut notes = draft(KEY_SWITCH_INPUTS);
+        let old: u64 = orchard.iter().flat_map(|notes| values(notes)).sum();
+        notes.outputs[0].1 += old;
+        let mut transaction = unsigned(&[notes.clone()]);
+        let nullifier = notes.inputs[0].nullifier(&fvk(7));
+        transaction.commitment = Some(unlocked().commitment(&nullifier).1);
+        transaction.fee = 10_000;
+        let spends = orchard.iter();
+        transaction.orchard = Some(OrchardBundle {
+            spends: spends
+                .map(|notes| OrchardSpend::rebuild(&fvk(7), notes).unwrap())
+                .collect(),
+            anchor: [2; 32],
+        });
+        (transaction, notes)
+    }
+
+    /// A key switch request for `transaction` with one JoinSplit's `notes`.
+    fn orchard_request(
+        transaction: &Transaction,
+        notes: Notes,
+        orchard: Vec<OrchardNotes>,
+    ) -> Vec<u8> {
+        encode(&Request::KeySwitch {
+            transaction: transaction.encode(),
+            notes: vec![notes],
+            orchard,
+        })
+    }
+
+    /// A key switch that spends old Orchard notes shows them apart from the Ironwood ones. Its
+    /// JoinSplit adds value to the Ironwood pool, and the fee is what leaves both pools.
+    #[test]
+    fn a_key_switch_of_orchard_notes_is_shown() {
+        let (transaction, notes) = with_orchard(&[orchard_draft()]);
+        assert_eq!(transaction.balances(), [vec![90_000], vec![-80_000]]);
+        let request = orchard_request(&transaction, notes, vec![orchard_draft()]);
+        let Ok(Checked::KeySwitch { review, .. }) = check(&unlocked(), &request) else {
+            panic!("not a key switch");
+        };
+        assert_eq!(review.orchard_inputs, [60_000, 30_000]);
+        assert_eq!(review.inputs, [70_000, 40_000]);
+        assert_eq!(review.outputs.len(), 1);
+        assert!(review.outputs[0].change);
+        assert_eq!((review.outputs[0].value, review.fee), (190_000, 10_000));
+        // The Vizor key switch demo's wallet encodes the same key switch to these bytes and
+        // computes this SigHash.
+        assert_eq!(
+            digest(&request),
+            "10fdc6924ff0ccc652d0fafcad65a9c1ad18206c1b150473923014f46bbcfcb4"
+        );
+        assert_eq!(
+            hex::encode(review.sighash),
+            "9e91dfa274b8dbb2904b178447a14a1b70f3659e7f78a26ef675c60d772b7953"
+        );
+    }
+
+    /// The device refuses Orchard notes it can't account for, and any in a payment.
+    #[test]
+    fn refuses_orchard_notes_it_cannot_account_for() {
+        let ours = orchard_draft();
+        let (honest, notes) = with_orchard(&[ours]);
+        let mut theirs = ours;
+        let paid = theirs[1];
+        theirs[1] = Note::from_parts(
+            fvk(9).address_at(0u32, Scope::External),
+            paid.value(),
+            paid.rho(),
+            *paid.rseed(),
+            NoteVersion::V2,
+        )
+        .unwrap();
+        let mut other_value = with_orchard(&[ours]).0;
+        other_value.orchard.as_mut().unwrap().spends[0].value_balance += 1;
+        let mut without = with_orchard(&[ours]).0;
+        without.orchard = None;
+        let (twice, twice_notes) = with_orchard(&[ours, ours]);
+        let mut adds_value = with_orchard(&[ours]).0;
+        let mut more = notes.clone();
+        more.outputs[0].1 += 20_000;
+        adds_value.joinsplits = unsigned(&[more.clone()]).joinsplits;
+        let mut payment = unsigned(&[draft(2)]);
+        payment.orchard = with_orchard(&[ours]).0.orchard;
+
+        for (request, why) in [
+            (
+                orchard_request(&honest, notes.clone(), vec![theirs]),
+                "an input note is not for this viewing key",
+            ),
+            (
+                orchard_request(&other_value, notes.clone(), vec![ours]),
+                "a spend of Orchard notes isn't the one its notes make",
+            ),
+            (
+                orchard_request(&without, notes.clone(), vec![ours]),
+                "the notes are not for the transaction's proofs",
+            ),
+            (
+                orchard_request(&honest, notes.clone(), Vec::new()),
+                "the notes are not for the transaction's proofs",
+            ),
+            (
+                orchard_request(&twice, twice_notes, vec![ours, ours]),
+                "the transaction spends a note twice",
+            ),
+            (
+                orchard_request(&adds_value, more, vec![ours]),
+                "the transaction adds value to the pools",
+            ),
+            (
+                payment_request(payment.encode(), vec![draft(2)]),
+                "the transaction has a bundle that it can't have",
+            ),
+        ] {
+            assert_eq!(check(&unlocked(), &request).err().as_deref(), Some(why));
+        }
     }
 
     /// A key switch is shown like a payment, all change, and proved over its SigHash with this
@@ -537,7 +702,7 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "86d27698d405599d70953490c71a39a5c34c946d458ee7efea1c53a190eaef41"
+            "4799f8e325fc6e5290cbd461d9184b7a983839ad4f9537e1e060cc32feab419e"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
@@ -562,7 +727,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x08\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x09\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or
@@ -575,10 +740,7 @@ mod tests {
         after_the_switch.inputs[1] = note(&new_fvk(), 40_000, 2);
         let own = unsigned(&[notes.clone()]);
         let key_switch = |transaction: &Transaction, notes: &Notes| {
-            encode(&Request::KeySwitch {
-                transaction: transaction.encode(),
-                notes: vec![notes.clone()],
-            })
+            orchard_request(transaction, notes.clone(), Vec::new())
         };
         let mut transaction = unsigned(&[notes.clone()]);
         transaction.commitment = Some([1; 64]);
@@ -671,7 +833,7 @@ mod tests {
             (
                 honest.clone(),
                 vec![draft(2), draft(5)],
-                "the notes are not for the transaction's JoinSplits",
+                "the notes are not for the transaction's proofs",
             ),
             (
                 unsigned(&[draft(2), draft(2)]).encode(),
@@ -681,12 +843,12 @@ mod tests {
             (
                 unsigned(&[adds_value.clone()]).encode(),
                 vec![adds_value],
-                "the JoinSplits add value to the pool",
+                "the transaction adds value to the pools",
             ),
             (
                 other_fee.encode(),
                 vec![draft(2)],
-                "the fee isn't what the JoinSplits release",
+                "the fee isn't what the pools release",
             ),
             (
                 odd_transaction.encode(),

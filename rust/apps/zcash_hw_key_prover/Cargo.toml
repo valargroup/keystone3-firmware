@@ -7,4 +7,4 @@ description = "The Keystone's prover for the hardware wallet key switch: orchard
 
 [dependencies]
 # The statement's witness synthesis, Hinoki's low-memory prover and its key, without std.
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.5", default-features = false, features = ["backend-halo2", "hardware-wallet", "key-switch-device"] }
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.7", default-features = false, features = ["backend-halo2", "hardware-wallet", "key-switch-device"] }
