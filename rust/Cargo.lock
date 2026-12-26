@@ -4292,6 +4292,7 @@ dependencies = [
  "app_zcash",
  "app_zcash_bonsai",
  "app_zcash_hw_key",
+ "app_zcash_hw_key_prover",
  "base64 0.11.0",
  "bcs",
  "bitcoin",

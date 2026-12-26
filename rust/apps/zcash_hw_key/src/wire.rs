@@ -11,6 +11,7 @@ use alloc::{
 
 use bonsai::v2::PUBLIC_KEY_BYTES;
 use orchard::{
+    hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
     note::{RandomSeed, Rho},
     value::NoteValue,
     Address, Note, NoteVersion,
@@ -22,6 +23,8 @@ const VERSION: u8 = 8;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
+const KEY_SWITCH_REQUEST: u8 = 3;
+const KEY_SWITCH_RESPONSE: u8 = 4;
 const PAYMENT_REQUEST: u8 = 5;
 const PAYMENT_RESPONSE: u8 = 6;
 
@@ -41,6 +44,13 @@ pub struct Notes {
 pub enum Request {
     /// Share the viewing key, the trapdoor secret `s` and the Bonsai public key.
     Export,
+    /// Authorize a key switch.
+    KeySwitch {
+        /// Its v7 encoding before its proofs are in.
+        transaction: Vec<u8>,
+        /// Each JoinSplit's notes, in the transaction's order.
+        notes: Vec<Notes>,
+    },
     /// Sign a payment.
     Payment {
         /// Its v7 encoding before the JoinSplit proofs are in.
@@ -63,6 +73,11 @@ pub enum Response {
         /// The Bonsai public key.
         public_key: [u8; PUBLIC_KEY_BYTES],
     },
+    /// The key switch authorization proof, signing the key switch's SigHash.
+    KeySwitch {
+        /// orchard's `KeySwitchAuthProof` bytes.
+        auth_proof: Vec<u8>,
+    },
     /// The Bonsai public key and its signature over SigHash.
     Payment {
         /// The Bonsai public key.
@@ -78,9 +93,13 @@ impl Request {
         let mut reader = Reader::new(bytes)?;
         let request = match reader.byte()? {
             EXPORT_REQUEST => Request::Export,
+            KEY_SWITCH_REQUEST => Request::KeySwitch {
+                transaction: reader.bytes()?.to_vec(),
+                notes: reader.notes(true)?,
+            },
             PAYMENT_REQUEST => Request::Payment {
                 transaction: reader.bytes()?.to_vec(),
-                notes: reader.notes()?,
+                notes: reader.notes(false)?,
             },
             tag => return Err(format!("unknown request type {tag}")),
         };
@@ -105,6 +124,10 @@ impl Response {
                 out.extend_from_slice(secret);
                 out.extend_from_slice(public_key);
             }
+            Response::KeySwitch { auth_proof } => {
+                out.push(KEY_SWITCH_RESPONSE);
+                put_bytes(&mut out, auth_proof);
+            }
             Response::Payment {
                 public_key,
                 signature,
@@ -127,13 +150,26 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 /// The notes a payment's JoinSplit takes and makes, for each size that has a circuit.
 const PAYMENT_SIZES: &[(usize, usize)] = &[(2, 2), (5, 5)];
 
-/// The number of notes a JoinSplit takes and makes, if a payment has a circuit for them.
-pub(crate) fn joinsplit_size(inputs: u64, outputs: u64) -> Result<(usize, usize), String> {
-    PAYMENT_SIZES
+/// The same for a key switch.
+const KEY_SWITCH_SIZES: &[(usize, usize)] = &[(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS)];
+
+/// The number of notes a JoinSplit takes and makes, if a key switch, or a payment if not
+/// `key_switch`, has a circuit for them.
+pub(crate) fn joinsplit_size(
+    inputs: u64,
+    outputs: u64,
+    key_switch: bool,
+) -> Result<(usize, usize), String> {
+    let (kind, sizes) = if key_switch {
+        ("key switch", KEY_SWITCH_SIZES)
+    } else {
+        ("payment", PAYMENT_SIZES)
+    };
+    sizes
         .iter()
         .copied()
         .find(|&(n, m)| (n as u64, m as u64) == (inputs, outputs))
-        .ok_or_else(|| format!("a payment has no {inputs}x{outputs} JoinSplit"))
+        .ok_or_else(|| format!("a {kind} has no {inputs}x{outputs} JoinSplit"))
 }
 
 /// Reads a payload or a transaction front to back.
@@ -228,15 +264,17 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    /// The next count, then each JoinSplit's input and output counts and its notes.
-    fn notes(&mut self) -> Result<Vec<Notes>, String> {
+    /// The next count, then each JoinSplit's input and output counts and its notes, for a
+    /// key switch or a payment.
+    fn notes(&mut self, key_switch: bool) -> Result<Vec<Notes>, String> {
         let count = self.byte()?;
         if count == 0 {
             return Err("a transaction needs a JoinSplit".into());
         }
         (0..count)
             .map(|_| {
-                let (inputs, outputs) = joinsplit_size(self.byte()?.into(), self.byte()?.into())?;
+                let (inputs, outputs) = (self.byte()?.into(), self.byte()?.into());
+                let (inputs, outputs) = joinsplit_size(inputs, outputs, key_switch)?;
                 Ok(Notes {
                     inputs: (0..inputs).map(|_| self.note()).collect::<Result<_, _>>()?,
                     outputs: (0..outputs)
@@ -267,28 +305,37 @@ pub(crate) mod tests {
         out.push(VERSION);
         match request {
             Request::Export => out.push(EXPORT_REQUEST),
+            Request::KeySwitch { transaction, notes } => {
+                out.push(KEY_SWITCH_REQUEST);
+                put_transaction(&mut out, transaction, notes);
+            }
             Request::Payment { transaction, notes } => {
                 out.push(PAYMENT_REQUEST);
-                put_bytes(&mut out, transaction);
-                out.push(notes.len() as u8);
-                for notes in notes {
-                    out.push(notes.inputs.len() as u8);
-                    out.push(notes.outputs.len() as u8);
-                    for note in &notes.inputs {
-                        out.extend_from_slice(&note.recipient().to_raw_address_bytes());
-                        out.extend_from_slice(&note.value().inner().to_le_bytes());
-                        out.extend_from_slice(&note.rho().to_bytes());
-                        out.extend_from_slice(note.rseed().as_bytes());
-                    }
-                    for (address, value, rseed) in &notes.outputs {
-                        out.extend_from_slice(&address.to_raw_address_bytes());
-                        out.extend_from_slice(&value.to_le_bytes());
-                        out.extend_from_slice(rseed);
-                    }
-                }
+                put_transaction(&mut out, transaction, notes);
             }
         }
         out
+    }
+
+    /// Writes the transaction, then the count and each JoinSplit's sizes and notes.
+    fn put_transaction(out: &mut Vec<u8>, transaction: &[u8], notes: &[Notes]) {
+        put_bytes(out, transaction);
+        out.push(notes.len() as u8);
+        for notes in notes {
+            out.push(notes.inputs.len() as u8);
+            out.push(notes.outputs.len() as u8);
+            for note in &notes.inputs {
+                out.extend_from_slice(&note.recipient().to_raw_address_bytes());
+                out.extend_from_slice(&note.value().inner().to_le_bytes());
+                out.extend_from_slice(&note.rho().to_bytes());
+                out.extend_from_slice(note.rseed().as_bytes());
+            }
+            for (address, value, rseed) in &notes.outputs {
+                out.extend_from_slice(&address.to_raw_address_bytes());
+                out.extend_from_slice(&value.to_le_bytes());
+                out.extend_from_slice(rseed);
+            }
+        }
     }
 
     /// The export request is the header and its type, and anything after a request is

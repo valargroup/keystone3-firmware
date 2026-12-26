@@ -57,6 +57,7 @@ set(TASKS
     src/tasks/mpu_sandbox_task.c
     src/tasks/mpu_sandbox_runtime.c
     src/tasks/watchdog_task.c
+    src/tasks/zcash_hw_key_prover_task.c
 )
 
 file(GLOB_RECURSE SRC
