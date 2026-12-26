@@ -17,8 +17,8 @@ impl_public_struct!(UFVKInfo {
 });
 
 /// Builds the connect export for `key_infos`. `bonsai_key` is the `ZBKR` key reply of account 0
-/// and `hardware_wallet_key` is `k` then `r` of account 0's hardware wallet key, so an export with
-/// either must hold that account alone.
+/// and `hardware_wallet_key` is the public key then the commitment secret of account 0's hardware
+/// wallet key, so an export with either must hold that account alone.
 pub fn generate_sync_ur(
     key_infos: Vec<UFVKInfo>,
     seed_fingerprint: [u8; 32],
@@ -97,7 +97,7 @@ mod tests {
             index,
         };
         let key = Some(vec![7; 82]);
-        let hardware_wallet_key = Some(vec![9; 64]);
+        let hardware_wallet_key = Some(vec![9; 68]);
 
         let accounts = generate_sync_ur(
             vec![account(0)],
@@ -110,7 +110,7 @@ mod tests {
         let cbor: Vec<u8> = accounts.try_into().unwrap();
         let decoded = ZcashAccounts::try_from(cbor).unwrap();
         assert_eq!(decoded.get_bonsai_keys(), vec![vec![7; 82]]);
-        assert_eq!(decoded.get_hardware_wallet_keys(), vec![vec![9; 64]]);
+        assert_eq!(decoded.get_hardware_wallet_keys(), vec![vec![9; 68]]);
         assert_eq!(decoded.get_device_version(), Some("1.2.3".to_string()));
 
         for key_infos in [vec![account(0), account(1)], vec![account(1)]] {

@@ -124,7 +124,7 @@ pub(super) fn check(
         ));
     }
     let pairing = pairing().filter(|_| account == 0).ok_or_else(|| {
-        refused("only Zcash account 0 of a 24-word wallet has a hardware wallet key")
+        refused("only Zcash account 0 has a hardware wallet key, and passphrase wallets have none")
     })?;
     let keys = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
         .ok()
