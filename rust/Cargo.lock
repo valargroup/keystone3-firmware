@@ -572,8 +572,12 @@ name = "app_zcash_hw_key"
 version = "0.1.0"
 dependencies = [
  "blake2b_simd",
+ "hex",
  "orchard 0.17.0-pre.0",
  "subtle",
+ "zcash_address",
+ "zcash_note_encryption",
+ "zcash_protocol",
  "zeroize",
  "zip32 0.3.0",
  "zpq-blake2-160",

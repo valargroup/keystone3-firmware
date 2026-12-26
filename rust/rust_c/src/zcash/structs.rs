@@ -28,6 +28,8 @@ pub struct DisplayPczt {
     pub bonsai_network: PtrString,
     /// Set, in place of a payment, for a Bonsai key request.
     pub bonsai_keys: PtrString,
+    /// What a hardware wallet key request does, shown first. Pairing has no transaction.
+    pub hw_key_notice: PtrString,
 }
 
 impl From<&ParsedPczt> for DisplayPczt {
@@ -50,6 +52,7 @@ impl From<&ParsedPczt> for DisplayPczt {
             has_sapling: pczt.get_has_sapling(),
             bonsai_network: null_mut(),
             bonsai_keys: null_mut(),
+            hw_key_notice: null_mut(),
         }
     }
 }
@@ -60,6 +63,7 @@ impl Free for DisplayPczt {
         free_str_ptr!(self.fee_value);
         free_str_ptr!(self.bonsai_network);
         free_str_ptr!(self.bonsai_keys);
+        free_str_ptr!(self.hw_key_notice);
         free_display_ptr(self.transparent);
         free_display_ptr(self.orchard);
         free_display_ptr(self.ironwood);

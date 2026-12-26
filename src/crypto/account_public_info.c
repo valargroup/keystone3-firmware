@@ -1486,6 +1486,27 @@ int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password)
     return ret;
 }
 
+/// Reads the current account's stored hardware wallet key record into `record`, for signing.
+/// Returns 0, or nonzero for a buffer of the wrong size.
+int32_t ReadCurrentZcashHwKeyRecord(uint8_t *record, uint32_t len)
+{
+    if (len != ZCASH_HW_KEY_RECORD_LEN) {
+        return ERR_GENERAL_FAIL;
+    }
+    ReadZcashHwKeyRecord(GetCurrentAccountIndex(), record);
+    return SUCCESS_CODE;
+}
+
+/// Replaces the current account's stored hardware wallet key record with `record`, which signing
+/// rebuilt because the stored one failed. Returns 0, or nonzero when it can't.
+int32_t WriteCurrentZcashHwKeyRecord(const uint8_t *record, uint32_t len)
+{
+    if (len != ZCASH_HW_KEY_RECORD_LEN) {
+        return ERR_GENERAL_FAIL;
+    }
+    return WriteZcashHwKeyRecord(GetCurrentAccountIndex(), record);
+}
+
 /// The public key then `r` of the current account's hardware wallet key, or NULL before unlock
 /// or for an account without one.
 const uint8_t *GetCurrentAccountZcashHwKeyPairing(void)

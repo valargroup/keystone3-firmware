@@ -291,6 +291,8 @@ int32_t LoadCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password, co
 #define ZCASH_HW_KEY_PAIRING_LEN                68
 int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password);
 const uint8_t *GetCurrentAccountZcashHwKeyPairing(void);
+int32_t ReadCurrentZcashHwKeyRecord(uint8_t *record, uint32_t len);
+int32_t WriteCurrentZcashHwKeyRecord(const uint8_t *record, uint32_t len);
 #endif
 int32_t AccountPublicInfoSwitch(uint8_t accountIndex, const char *password, bool newKey);
 int32_t TempAccountPublicInfo(uint8_t accountIndex, const char *password, bool set);

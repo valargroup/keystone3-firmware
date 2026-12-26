@@ -2,7 +2,7 @@
 name = "app_zcash_hw_key"
 version = "0.1.0"
 edition = "2021"
-description = "The Keystone side of the hardware wallet key switch: its W375 Bonsai key and the record that stores its public part."
+description = "The Keystone side of the hardware wallet key switch: its W375 Bonsai key, the record that stores its public part, and the review and signing of payments."
 
 [dependencies]
 # The key commitment, its trapdoor and the Bonsai key's derivation from `sk`, without the
@@ -11,6 +11,10 @@ orchard = { version = "=0.17.0-pre.0", default-features = false, features = ["ha
 # The W375 signer, at the rev with `SigningKey::from_seed_and_top_leaves`.
 bonsai = { package = "zpq-blake2-160", version = "=0.4.0", default-features = false, features = ["sign", "v2"] }
 blake2b_simd = { workspace = true }
+hex = { workspace = true }
 subtle = { version = "2.6", default-features = false }
 zeroize = { workspace = true }
+zcash_address = { version = "0.14", default-features = false }
+zcash_note_encryption = { version = "0.5", default-features = false, features = ["alloc"] }
+zcash_protocol = { version = "0.11", default-features = false }
 zip32 = { version = "0.3", default-features = false, features = ["zeroize"] }

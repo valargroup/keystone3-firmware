@@ -386,7 +386,7 @@ impl LegacyKeys for SeedKeys<'_> {
 }
 
 /// Formats zatoshis as ZEC without rounding, dropping trailing zeros.
-fn zec(zat: u64) -> String {
+pub(super) fn zec(zat: u64) -> String {
     let fraction = format!("{:08}", zat % 100_000_000);
     let fraction = fraction.trim_end_matches('0');
     if fraction.is_empty() {

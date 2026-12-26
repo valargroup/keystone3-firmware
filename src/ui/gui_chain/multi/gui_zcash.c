@@ -97,6 +97,13 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->hw_key_notice != NULL) {
+        last_view = CreateTransactionItemView(container, _("Hardware wallet key"), data->hw_key_notice, last_view);
+        if (data->ironwood == NULL) {
+            return;
+        }
+    }
+
     if (data->bonsai_network != NULL) {
         last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
     }
