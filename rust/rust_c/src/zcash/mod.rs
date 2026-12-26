@@ -2,6 +2,8 @@ pub mod structs;
 
 #[cfg(feature = "cypherpunk")]
 mod bonsai;
+#[cfg(feature = "zcash-hw-key")]
+mod hw_key;
 
 use crate::common::{
     errors::RustCError,

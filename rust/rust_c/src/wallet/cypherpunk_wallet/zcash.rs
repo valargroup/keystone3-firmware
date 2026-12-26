@@ -16,6 +16,8 @@ use ur_registry::zcash::zcash_accounts::ZcashAccounts;
 
 /// Encodes the Zodl/Vizor connect QR. `bonsai_key`, when not null, is the hex of the
 /// account's stored Bonsai key, sent in a `ZBKR` key reply next to the device version.
+/// `hardware_wallet_key`, when not null, is the `hardware_wallet_key_len` bytes that the phone
+/// needs of the account's hardware wallet key: the public key, then the commitment secret.
 #[no_mangle]
 pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     seed_fingerprint: PtrBytes,
@@ -23,6 +25,8 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     zcash_keys: Ptr<CSliceFFI<ZcashKey>>,
     device_version: PtrString,
     bonsai_key: PtrString,
+    hardware_wallet_key: PtrBytes,
+    hardware_wallet_key_len: u32,
 ) -> *mut UREncodeResult {
     if seed_fingerprint_len != 32 {
         return UREncodeResult::from(URError::UrEncodeError(format!(
@@ -59,7 +63,15 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
             Err(e) => return UREncodeResult::from(e).c_ptr(),
         }
     };
-    let result = generate_sync_ur(ufvks, seed_fingerprint, version.as_deref(), bonsai_key);
+    let hardware_wallet_key = (!hardware_wallet_key.is_null())
+        .then(|| extract_array!(hardware_wallet_key, u8, hardware_wallet_key_len).to_vec());
+    let result = generate_sync_ur(
+        ufvks,
+        seed_fingerprint,
+        version.as_deref(),
+        bonsai_key,
+        hardware_wallet_key,
+    );
     match result.map(|v| v.try_into()) {
         Ok(v) => match v {
             Ok(data) => UREncodeResult::encode(
@@ -112,5 +124,35 @@ mod tests {
         );
         assert_eq!(reply.public_keys, vec![key.to_vec()]);
         assert!(bonsai_connect_reply([1; 32], &hex::encode(&key[1..])).is_err());
+    }
+
+    /// The QR carries every byte of the hardware wallet key that the C side passes.
+    #[test]
+    fn sends_the_whole_hardware_wallet_key() {
+        let mut key: [u8; 68] = core::array::from_fn(|index| index as u8);
+        let mut account = [ZcashKey {
+            key_text: c"uview1".as_ptr().cast_mut(),
+            key_name: c"Account".as_ptr().cast_mut(),
+            index: 0,
+        }];
+        let mut keys = CSliceFFI {
+            data: account.as_mut_ptr(),
+            size: 1,
+        };
+        let ur = unsafe {
+            let result = get_connect_zcash_wallet_ur(
+                [1; 32].as_mut_ptr(),
+                32,
+                &mut keys,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                key.as_mut_ptr(),
+                key.len() as u32,
+            );
+            recover_c_char((*result).data)
+        };
+        let (_, cbor) = ur::decode(&ur.to_lowercase()).unwrap();
+        let accounts = ZcashAccounts::try_from(cbor).unwrap();
+        assert_eq!(accounts.get_hardware_wallet_keys(), vec![key.to_vec()]);
     }
 }

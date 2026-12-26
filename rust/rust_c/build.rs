@@ -69,6 +69,8 @@ fn main() {
         v.push_str("#define FEATURE_IOTA\n");
         #[cfg(feature = "zcash")]
         v.push_str("#define FEATURE_ZCASH\n");
+        #[cfg(feature = "zcash-hw-key")]
+        v.push_str("#define FEATURE_ZCASH_HW_KEY\n");
         #[cfg(feature = "monero")]
         v.push_str("#define FEATURE_MONERO\n");
         v

@@ -418,7 +418,7 @@ dependencies = [
  "app_utils",
  "bcs",
  "bitcoin",
- "blake2",
+ "blake2 0.10.6",
  "hex",
  "keystore",
  "rust_tools",
@@ -525,9 +525,9 @@ dependencies = [
  "bitvec",
  "blake2b_simd",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "keystore",
- "orchard",
+ "orchard 0.16.0",
  "pczt",
  "postcard",
  "rand_core 0.10.1",
@@ -550,7 +550,7 @@ dependencies = [
  "bitcoin",
  "ff 0.14.0",
  "hex",
- "orchard",
+ "orchard 0.16.0",
  "pasta_curves",
  "postcard",
  "rand_chacha 0.10.0",
@@ -562,6 +562,18 @@ dependencies = [
  "zakura-protocol",
  "zakura-transparent",
  "zakura-zcash-script",
+ "zeroize",
+ "zip32 0.3.0",
+ "zpq-blake2-160",
+]
+
+[[package]]
+name = "app_zcash_hw_key"
+version = "0.1.0"
+dependencies = [
+ "blake2b_simd",
+ "orchard 0.17.0-pre.0",
+ "subtle",
  "zeroize",
  "zip32 0.3.0",
  "zpq-blake2-160",
@@ -831,6 +843,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "blake2"
+version = "0.11.0-pre.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6dbf347378982186052c47f25f33fc1a6eb439ee840d778eb3ec132e304379d"
+dependencies = [
+ "digest 0.11.0-pre.9",
 ]
 
 [[package]]
@@ -2383,7 +2404,7 @@ dependencies = [
  "bitvec",
  "ff 0.14.0",
  "group 0.14.0",
- "halo2_poseidon",
+ "halo2_poseidon 0.2.0",
  "halo2_proofs",
  "pasta_curves",
  "rand 0.10.3",
@@ -2403,6 +2424,17 @@ name = "halo2_poseidon"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "800f76fa421515e2729192e3863bb0a58f30fe17a9a165ea5e778a157adeb579"
+dependencies = [
+ "bitvec",
+ "ff 0.14.0",
+ "group 0.14.0",
+ "pasta_curves",
+]
+
+[[package]]
+name = "halo2_poseidon"
+version = "0.2.1"
+source = "git+https://github.com/valargroup/halo2.git?rev=0bf5122d830f29afa31e77579c13f85c780fde33#0bf5122d830f29afa31e77579c13f85c780fde33"
 dependencies = [
  "bitvec",
  "ff 0.14.0",
@@ -2650,9 +2682,9 @@ dependencies = [
 
 [[package]]
 name = "incrementalmerkletree"
-version = "0.9.0"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3b0c166f7f34e02988f84a7bed22be9707b1569acc6aeb3afaf34152d0e0400"
+checksum = "2a3219af97e23b350fa88ac560a9820cf718c008aa0eeb12d31a0eaeb9465e23"
 dependencies = [
  "either",
  "proptest",
@@ -2666,7 +2698,7 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9109f51a90d7533a645acef89934a07893e2516dd7d7c250459643c7150d10f"
 dependencies = [
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "proptest",
 ]
 
@@ -3387,10 +3419,10 @@ dependencies = [
  "getset",
  "group 0.14.0",
  "halo2_gadgets",
- "halo2_poseidon",
+ "halo2_poseidon 0.2.0",
  "halo2_proofs",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "lazy_static",
  "memuse",
  "nonempty",
@@ -3403,6 +3435,39 @@ dependencies = [
  "sinsemilla",
  "subtle",
  "tracing",
+ "visibility",
+ "zcash_note_encryption",
+ "zcash_spec",
+ "zeroize",
+ "zip32 0.3.0",
+]
+
+[[package]]
+name = "orchard"
+version = "0.17.0-pre.0"
+source = "git+https://github.com/valargroup/orchard.git?rev=b70cd4f7b51d3cfe3d397d413c4044f54426e805#b70cd4f7b51d3cfe3d397d413c4044f54426e805"
+dependencies = [
+ "aes 0.9.3",
+ "bitvec",
+ "blake2b_simd",
+ "corez",
+ "ff 0.14.0",
+ "fpe 0.7.0",
+ "getset",
+ "group 0.14.0",
+ "halo2_poseidon 0.2.1",
+ "hex",
+ "incrementalmerkletree 0.9.2",
+ "lazy_static",
+ "memuse",
+ "nonempty",
+ "pasta_curves",
+ "rand 0.10.3",
+ "rand_core 0.10.1",
+ "reddsa",
+ "serde",
+ "sinsemilla",
+ "subtle",
  "visibility",
  "zcash_note_encryption",
  "zcash_spec",
@@ -3487,7 +3552,7 @@ dependencies = [
  "getset",
  "jubjub",
  "nonempty",
- "orchard",
+ "orchard 0.16.0",
  "pasta_curves",
  "postcard",
  "rand_core 0.10.1",
@@ -4234,6 +4299,7 @@ dependencies = [
  "app_xrp",
  "app_zcash",
  "app_zcash_bonsai",
+ "app_zcash_hw_key",
  "base64 0.11.0",
  "bcs",
  "bitcoin",
@@ -4403,7 +4469,7 @@ dependencies = [
  "groth16",
  "group 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jubjub",
  "lazy_static",
  "memuse",
@@ -4727,7 +4793,7 @@ checksum = "211c5ae6ff1fda9efe2cd8b90737744b3b3989f98740319284946bf110b862ed"
 dependencies = [
  "bitflags 2.13.2",
  "either",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "tracing",
 ]
 
@@ -4773,9 +4839,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sinsemilla"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72744738b764bb3bb7bb5dcf71b62d19c2de8a09f850a7388f6088f244037299"
+checksum = "ae8be47763e68830322a21f6f79ed3f69910f7613d190844f054425c5740615d"
 dependencies = [
  "group 0.14.0",
  "pasta_curves",
@@ -5243,7 +5309,7 @@ dependencies = [
 [[package]]
 name = "ur-registry"
 version = "1.0.9"
-source = "git+https://github.com/valargroup/keystone-sdk-rust.git?rev=c790a40f7e043ee21644c84717a8ae6ab43045bc#c790a40f7e043ee21644c84717a8ae6ab43045bc"
+source = "git+https://github.com/valargroup/keystone-sdk-rust.git?rev=5c070d1d342c85cd8730822b27edac00798672c9#5c070d1d342c85cd8730822b27edac00798672c9"
 dependencies = [
  "bs58",
  "hex",
@@ -6154,7 +6220,7 @@ dependencies = [
  "group 0.14.0",
  "memuse",
  "nonempty",
- "orchard",
+ "orchard 0.16.0",
  "rand_core 0.10.1",
  "secrecy",
  "subtle",
@@ -6189,11 +6255,11 @@ dependencies = [
  "equihash",
  "ff 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "jubjub",
  "memuse",
  "nonempty",
- "orchard",
+ "orchard 0.16.0",
  "proptest",
  "rand_core 0.10.1",
  "redjubjub",
@@ -6214,7 +6280,7 @@ source = "git+https://github.com/valargroup/librustzcash.git?rev=a134d69c2f1a63f
 dependencies = [
  "corez",
  "hex",
- "incrementalmerkletree 0.9.0",
+ "incrementalmerkletree 0.9.2",
  "incrementalmerkletree-testing",
  "proptest",
  "zcash_encoding",
@@ -6288,7 +6354,7 @@ dependencies = [
  "hex",
  "incrementalmerkletree-testing",
  "no_std_io2",
- "orchard",
+ "orchard 0.16.0",
  "pasta_curves",
  "pczt",
  "postcard",
@@ -6380,10 +6446,9 @@ dependencies = [
 [[package]]
 name = "zpq-blake2-160"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07ca987b8fa532bd7443a30e8fd5043617cf4ccbb2111ecf0e9137f13d100308"
+source = "git+https://github.com/valargroup/bonsai.git?rev=91a037193043fed52145f3a087211125748b22b6#91a037193043fed52145f3a087211125748b22b6"
 dependencies = [
- "blake2",
+ "blake2 0.11.0-pre.4",
  "zeroize",
 ]
 
