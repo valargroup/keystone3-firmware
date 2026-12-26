@@ -1438,13 +1438,14 @@ static int32_t WriteZcashHwKeyRecord(uint8_t accountIndex, const uint8_t *record
 /// Checks the stored record of the hardware wallet key switch's W375 key against the seed, then
 /// keeps the key's pairing values in RAM. When the record is missing, as on the first unlock
 /// after setup, or fails its MAC, builds the key from the seed and stores a new record. Does
-/// nothing for a passphrase wallet or a short seed, which have no Bonsai keys.
+/// nothing for a passphrase wallet or an account without Zcash. A 12 or 18-word seed gets a key,
+/// unlike for transparent Bonsai, since its shielded notes have to move to one too.
 int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password)
 {
     ASSERT(accountIndex <= 2);
     CLEAR_ARRAY(g_zcashHwKeyPairing);
     g_zcashHwKeyPairingValid = false;
-    if (GetIsTempAccount() || !IsZcashBonsaiSupportedForCurrentMnemonic()) {
+    if (GetIsTempAccount() || !IsZcashSupportedForCurrentMnemonic()) {
         return SUCCESS_CODE;
     }
 
