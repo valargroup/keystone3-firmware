@@ -372,12 +372,14 @@ UREncodeResult *GuiGetZecData(void)
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
 #ifdef FEATURE_ZCASH_HW_KEY
     const uint8_t *hardwareWalletKey = GetCurrentAccountZcashHwKeyPairing();
+    uint32_t hardwareWalletKeyLen = ZCASH_HW_KEY_PAIRING_LEN;
 #else
     const uint8_t *hardwareWalletKey = NULL;
+    uint32_t hardwareWalletKeyLen = 0;
 #endif
     urEncode = get_connect_zcash_wallet_ur(sfp, sizeof(sfp), keys, firmwareVersion,
                                            (char *)GetCurrentAccountZcashBonsaiKey(),
-                                           (uint8_t *)hardwareWalletKey);
+                                           (uint8_t *)hardwareWalletKey, hardwareWalletKeyLen);
     SRAM_FREE(keys);
     memset_s(ufvk, sizeof(ufvk), 0, sizeof(ufvk));
     memset_s(sfp, sizeof(sfp), 0, sizeof(sfp));
