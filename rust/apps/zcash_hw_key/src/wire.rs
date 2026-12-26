@@ -1,5 +1,5 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 9), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 10), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit and each spend of old Orchard notes, the full notes the device checks it
 //! against.
@@ -20,7 +20,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 9;
+const VERSION: u8 = 10;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -371,21 +371,24 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x09\x01");
+        assert_eq!(export, b"HWKS\x0a\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 8;
+        version[4] = 9;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
         });
+        assert_eq!(
+            Request::decode(&version).err().as_deref(),
+            Some("not a version 10 key switch payload")
+        );
         for bad in [
             &trailing[..],
-            &version[..],
-            b"HWKS\x09\x03",
+            b"HWKS\x0a\x03",
             &export[..5],
             &empty_payment[..],
         ] {

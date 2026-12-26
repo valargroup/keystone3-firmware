@@ -358,7 +358,7 @@ mod tests {
     /// Wallet 7's old Orchard notes for one proof: two with value, and zero-value ones.
     fn orchard_draft() -> OrchardNotes {
         let mut salts = 21..;
-        [60_000, 30_000, 0, 0, 0, 0, 0, 0].map(|value| {
+        [60_000, 30_000, 0, 0, 0, 0, 0, 0, 0, 0].map(|value| {
             let note = note(&fvk(7), value, salts.next().unwrap());
             let (recipient, value) = (note.recipient(), note.value());
             Note::from_parts(recipient, value, note.rho(), *note.rseed(), NoteVersion::V2).unwrap()
@@ -481,7 +481,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "9eb8dc19ed08efbbb3bf82767e51ca897c745c76ca0b6e504e9238a9945d703e",
+                "949893d98117c5a191b576d38dc1a603a93fdff8b351ad70118c48b6df57aa40",
                 "b87a7cd474c0ec4d34220c2ea52dbda0a65b687d136192d89e8fbabe4cd14f26",
             ),
             (
@@ -493,7 +493,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "248012bfdd053da397870c25b32d1a5592de28fff30958406bbf703971ac80e4",
+                "c2636891fe718ceb02988ffe431a0bf9ccd1ff638c5725ba73faf435b83aba76",
                 "acfa3e75531e734fa1681da281f685998c766b3d1b4808dd32b3c8828af16f4c",
             ),
         ] {
@@ -526,7 +526,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x09\x06");
+        assert_eq!(response[..6], *b"HWKS\x0a\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -550,7 +550,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x09\x02");
+        assert_eq!(response[..6], *b"HWKS\x0a\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -622,11 +622,11 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "10fdc6924ff0ccc652d0fafcad65a9c1ad18206c1b150473923014f46bbcfcb4"
+            "bac12b9763a1658be339d722d9aeade22fd57746c1ecb1103ce3239556e94eb3"
         );
         assert_eq!(
             hex::encode(review.sighash),
-            "9e91dfa274b8dbb2904b178447a14a1b70f3659e7f78a26ef675c60d772b7953"
+            "a13cd20650df6460ccb8ac697086eaf5a7fe7db27668bee247f3bfc2dce2b233"
         );
     }
 
@@ -702,7 +702,7 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "4799f8e325fc6e5290cbd461d9184b7a983839ad4f9537e1e060cc32feab419e"
+            "458f5623bcda42b9680b801c2bdff0a976e66df8c90559d076fbaaa8dcad21e6"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
@@ -727,7 +727,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x09\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x0a\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or
