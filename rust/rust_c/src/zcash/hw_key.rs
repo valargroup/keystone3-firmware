@@ -124,7 +124,7 @@ pub(super) fn check(
     }
     if account != 0 || !paired() {
         return Err(refused(
-            "only Zcash account 0 of a 24-word wallet has a hardware wallet key",
+            "only Zcash account 0 has a hardware wallet key, and passphrase wallets have none",
         ));
     }
     let fvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
