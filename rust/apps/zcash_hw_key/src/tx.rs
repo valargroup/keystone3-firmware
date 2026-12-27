@@ -3,8 +3,8 @@
 //! Vizor key switch demo's wallet and node encode it. A key switch that spends old Orchard
 //! notes has an OrchardRecovery bundle too.
 //!
-//! No spec defines these bundles yet. The JoinSplit's follows the Ironwood bundle's shape, and
-//! the bundle types, flags and branch id below are the demo's working values.
+//! No spec defines these bundles yet. The JoinSplit's follows the Ironwood bundle's shape. Their
+//! variants, flags and digests are Common's `bonsai_joinsplit` ones.
 
 use alloc::{format, string::String, vec, vec::Vec};
 
@@ -22,14 +22,13 @@ use orchard::{
 
 use crate::wire::{joinsplit_size, Notes, OrchardNotes, Reader};
 
-/// The consensus branch id the demo chain runs. No network upgrade carries the JoinSplit
-/// yet, so none has a branch id for it.
-const CONSENSUS_BRANCH_ID: u32 = 0x4a53_0001;
-/// The JoinSplit bundle's v7 type and variant: an Ironwood (type 4) variant after the opaque
-/// payload draft's variant 2.
-const JOINSPLIT_BUNDLE: (u64, u64) = (4, 3);
+/// NU9's consensus branch id, a placeholder that only test networks run.
+const CONSENSUS_BRANCH_ID: u32 = 0x3d9f_4c21;
+/// The JoinSplit bundle's v7 type and variant: an Ironwood (type 4) variant after the one that
+/// the spending key authorizes.
+const JOINSPLIT_BUNDLE: (u64, u64) = (4, 4);
 /// The OrchardRecovery bundle's v7 type and variant: an Orchard (type 3) variant.
-const ORCHARD_BUNDLE: (u64, u64) = (3, 3);
+const ORCHARD_BUNDLE: (u64, u64) = (3, 4);
 /// ZIP 248's fee bundle.
 const FEE_BUNDLE: (u64, u64) = (5, 0);
 /// The bundle's flags byte for a payment: bit 0 marks the hardware wallet statements.
@@ -227,7 +226,7 @@ impl Transaction {
         let header = [HEADER, VERSION_GROUP_ID, CONSENSUS_BRANCH_ID];
         for expected in header {
             if u32::from_le_bytes(reader.array()?) != expected {
-                return Err("not a v7 transaction on the demo chain's branch".into());
+                return Err("not a v7 transaction on NU9's branch".into());
             }
         }
         let expiry_height = u32::from_le_bytes(reader.array()?);
