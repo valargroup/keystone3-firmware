@@ -1638,6 +1638,8 @@ pub enum ZcashAddressVerification {
     ZcashVaultOwned,
     ZcashVaultNotOwned,
     ZcashVaultUnavailable,
+    /// An address from before the key switch, of a wallet with a hardware wallet key.
+    ZcashOldAddressOwned,
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -1650,7 +1652,8 @@ pub unsafe extern "C" fn zcash_address_qr_text(data: PtrUR) -> *const c_char {
 }
 
 /// Checks a scanned Mainnet address against the account. A Unified Address is checked
-/// against `ufvk`. A PQ address, which starts with `tu`, is checked against the vault whose
+/// against `ufvk` and, when the wallet has a hardware wallet key, against the viewing key
+/// that the device derives from both. A PQ address, which starts with `tu`, is checked against the vault whose
 /// stored key is `vault_key`, which may be null.
 #[cfg(feature = "cypherpunk")]
 #[no_mangle]
@@ -1684,7 +1687,12 @@ pub unsafe extern "C" fn verify_zcash_address(
             .and_then(|(ok, key)| ok.then_some(key));
         return bonsai::verify_vault(vault_key.as_deref(), &text);
     }
-    match app_zcash::address_verification::verify(&MainNetwork, &key, &text) {
+    let result = app_zcash::address_verification::verify(&MainNetwork, &key, &text);
+    #[cfg(feature = "zcash-hw-key")]
+    if let Some(result) = hw_key::verify_address(&key, &text, &result) {
+        return result;
+    }
+    match result {
         VerificationResult::Owned => ZcashAddressOwned,
         VerificationResult::NotOwned => ZcashAddressNotOwned,
         VerificationResult::InvalidAddress => ZcashAddressInvalid,

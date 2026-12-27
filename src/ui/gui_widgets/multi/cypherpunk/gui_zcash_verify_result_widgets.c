@@ -21,6 +21,7 @@ static const char *ZcashVerifyTitle(ZcashAddressVerification result)
 {
     switch (result) {
     case ZcashAddressOwned:
+    case ZcashOldAddressOwned:
     case ZcashVaultOwned:
         return _("zcash_verify_title_owned");
     case ZcashAddressUnsupported:
@@ -46,6 +47,10 @@ void GuiZcashVerifyResultWidgetsInit(const char *address)
     switch (result) {
     case ZcashAddressOwned:
         message = _("zcash_verify_owned");
+        break;
+    case ZcashOldAddressOwned:
+        // The device doesn't know whether the wallet has switched keys yet.
+        message = _("This is an old Unified Address of Account 0 of this wallet. After a key switch, money sent to it needs another key switch before you can spend it.");
         break;
     case ZcashAddressNotOwned:
         message = _("zcash_verify_not_owned");

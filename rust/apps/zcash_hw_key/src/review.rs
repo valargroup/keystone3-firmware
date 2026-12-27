@@ -62,6 +62,11 @@ impl Keys {
         })
     }
 
+    /// The raw viewing key of the new addresses.
+    pub fn new_viewing_key(&self) -> [u8; 96] {
+        self.new.to_bytes()
+    }
+
     /// The `extra` and the key commitment C of this device's key switch whose first nullifier
     /// is `first`.
     fn commitment(&self, first: &Nullifier) -> (KeyCommitmentExtra, [u8; 64]) {

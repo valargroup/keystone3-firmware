@@ -9,11 +9,13 @@
 use super::{
     bonsai::{items, output_lines, section, zec, MAX_HEIGHT},
     structs::DisplayPczt,
+    ZcashAddressVerification,
 };
 use crate::common::{types::PtrBytes, utils::convert_c_char};
 use crate::{extract_array, extract_array_mut};
 use alloc::{format, string::String, vec, vec::Vec};
 use app_zcash::{
+    address_verification::{self, VerificationResult},
     errors::ZcashError,
     pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo},
 };
@@ -22,7 +24,9 @@ use app_zcash_hw_key::{
     wire, Record, RecordError, Secrets, PAIRING_BYTES, RECORD_BYTES,
 };
 use zcash_vendor::{
-    zcash_keys::keys::UnifiedFullViewingKey, zcash_protocol::consensus::MainNetwork,
+    zcash_address::unified::{Container, Encoding, Fvk, Ufvk, Uitem},
+    zcash_keys::keys::UnifiedFullViewingKey,
+    zcash_protocol::consensus::MainNetwork,
 };
 
 mod prover;
@@ -132,11 +136,8 @@ pub(super) fn check(
     let pairing = pairing().filter(|_| account == 0).ok_or_else(|| {
         refused("only Zcash account 0 has a hardware wallet key, and passphrase wallets have none")
     })?;
-    let keys = UnifiedFullViewingKey::decode(&MainNetwork, ufvk)
-        .ok()
-        .and_then(|ufvk| ufvk.orchard().map(|fvk| fvk.to_bytes()))
-        .and_then(|fvk| Keys::new(&fvk, &pairing))
-        .ok_or_else(|| refused("the account has no Orchard viewing key"))?;
+    let keys =
+        keys(ufvk, &pairing).ok_or_else(|| refused("the account has no Orchard viewing key"))?;
     let checked = review::check(&keys, data).map_err(refused)?;
     let (review, notice) = match &checked {
         Checked::Export => return Ok(checked),
@@ -148,6 +149,45 @@ pub(super) fn check(
         return Err(refused("the review is too long for the screen"));
     }
     Ok(checked)
+}
+
+/// The keys of the account whose viewing key is `ufvk` and whose key's `pairing` the device
+/// keeps from unlock, if it has an Orchard viewing key.
+fn keys(ufvk: &str, pairing: &[u8; PAIRING_BYTES]) -> Option<Keys> {
+    let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk).ok()?;
+    Keys::new(&ufvk.orchard()?.to_bytes(), pairing)
+}
+
+/// What the hardware wallet key adds to `old`, the check of the scanned address `text` against
+/// the account's viewing key `ufvk`, which only knows the old addresses. An address that isn't
+/// one of those may be a new one, which the device checks with the viewing key it derives from
+/// its own public key. `None` when `old` stands, as it does for a wallet without the key.
+pub(super) fn verify_address(
+    ufvk: &str,
+    text: &str,
+    old: &VerificationResult,
+) -> Option<ZcashAddressVerification> {
+    let pairing = pairing()?;
+    match old {
+        VerificationResult::Owned => Some(ZcashAddressVerification::ZcashOldAddressOwned),
+        VerificationResult::NotOwned => {
+            let new = new_ufvk(ufvk, &keys(ufvk, &pairing)?)?;
+            (address_verification::verify(&MainNetwork, &new, text) == VerificationResult::Owned)
+                .then_some(ZcashAddressVerification::ZcashAddressOwned)
+        }
+        _ => None,
+    }
+}
+
+/// `ufvk` with the viewing key of the new addresses in place of the one of the old ones.
+fn new_ufvk(ufvk: &str, keys: &Keys) -> Option<String> {
+    let (network, revision, ufvk) = Ufvk::decode(ufvk).ok()?;
+    let items = ufvk.items_as_parsed().iter().map(|item| match item {
+        Uitem::Data(Fvk::Orchard(_)) => Uitem::Data(Fvk::Orchard(keys.new_viewing_key())),
+        other => other.clone(),
+    });
+    let new = Ufvk::try_from_items(revision, items.collect()).ok()?;
+    Some(new.encode(&network))
 }
 
 /// What the review of a key switch says first.
@@ -273,7 +313,8 @@ pub(super) fn sign(
     answer.response.map_err(refused)
 }
 
-/// The public key then `s` of the current account's key, once unlock opened its record.
+/// The public key then `s` of the current account's key, once unlock opened its record. `None`
+/// for a passphrase wallet.
 fn pairing() -> Option<[u8; PAIRING_BYTES]> {
     #[cfg(not(test))]
     // SAFETY: a non-null pairing points at the `PAIRING_BYTES` the C side keeps from unlock.
@@ -282,7 +323,7 @@ fn pairing() -> Option<[u8; PAIRING_BYTES]> {
         (!pairing.is_null()).then(|| *pairing.cast::<[u8; PAIRING_BYTES]>())
     };
     #[cfg(test)]
-    None
+    tests::PAIRING.get()
 }
 
 /// Reads the current account's stored record into `record`.
@@ -312,7 +353,130 @@ fn refused(why: impl Into<String>) -> ZcashError {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use crate::zcash::verify_zcash_address;
+    use app_zcash::get_address;
+    use core::cell::Cell;
+    use keystore::algorithms::zcash::derive_ufvk;
+    use zcash_vendor::{
+        zcash_address::unified::{self, Receiver},
+        zcash_protocol::consensus::NetworkType,
+    };
+
+    std::thread_local! {
+        /// The current account's pairing in this test.
+        pub(super) static PAIRING: Cell<Option<[u8; PAIRING_BYTES]>> = const { Cell::new(None) };
+    }
+
+    /// Wallet 7's new external addresses 0 and 5, its new internal address 0 and its old
+    /// external address 0, as the Vizor key switch demo's wallet derives them.
+    const NEW_0: &str =
+        "5b06892b26edc96fe468f288f20bf17bcff8cc841a1b82caaf14a8d777220d87d2d35a220e672eb89ed032";
+    const NEW_5: &str =
+        "c2385c2af5eb124bef5f21d6c9c2cc07161dc5505b7c7b99106059ccd772463af4c599ca39ca11a5e2708f";
+    const NEW_CHANGE: &str =
+        "1f056d96d806c6fdd692e0525ccc3684262c0bad2b4a9fae7eb424d98b4904beb36401ffaea9385f9f6323";
+    const OLD_0: &str =
+        "f5520a1777474e15757f4a8cbb6b84bf926e24e8c12eda940a9cc69b99fc06cc84e87d0949cb12e2221019";
+    /// Wallet 9's new external address 0.
+    const THEIRS_0: &str =
+        "9a613731da9e79cb810a4e284e69e02dd99c74d040b73251348bf5aa239fc00e31871d31bf2b93a2360d8f";
+
+    /// The unified address with these receivers.
+    fn address(receivers: Vec<Receiver>) -> String {
+        let items = receivers.into_iter().map(Uitem::Data).collect();
+        unified::Address::try_from_items(unified::Revision::R0, items)
+            .unwrap()
+            .encode(&NetworkType::Main)
+    }
+
+    /// The shielded receiver whose raw address is `raw` in hex.
+    fn shielded(raw: &str) -> Receiver {
+        Receiver::Orchard(hex::decode(raw).unwrap().try_into().unwrap())
+    }
+
+    /// The transparent receiver of `key`'s default address, which has index 0 here.
+    fn transparent(key: &str) -> Receiver {
+        let (_, _, address) =
+            unified::Address::decode(&get_address(&MainNetwork, key).unwrap()).unwrap();
+        let mut receivers = address.items().into_iter();
+        receivers
+            .find(|receiver| matches!(receiver, Receiver::P2pkh(_)))
+            .unwrap()
+    }
+
+    /// A wallet with a hardware wallet key recognises the addresses of its new viewing key,
+    /// which it derives from its own public key, and says when an address is an old one. Its
+    /// change address, someone else's address and a new one with another index's transparent
+    /// receiver aren't its own. A wallet without the key knows only the old addresses.
+    #[test]
+    fn checks_new_and_old_addresses() {
+        let key = |seed: u8| derive_ufvk(&MainNetwork, &[seed; 32], "m/32'/133'/0'").unwrap();
+        let (ours, theirs) = (key(7), key(9));
+        let secrets = Secrets::from_seed(&[7; 32]).unwrap();
+        let pairing = Record::create(&secrets).0.pairing(&secrets);
+        let check = |text: String| unsafe {
+            let (key, text) = (convert_c_char(ours.clone()), convert_c_char(text));
+            verify_zcash_address(key, core::ptr::null_mut(), text)
+        };
+        use ZcashAddressVerification::*;
+
+        for (receivers, with_key, without_key) in [
+            (
+                vec![shielded(NEW_0)],
+                ZcashAddressOwned,
+                ZcashAddressNotOwned,
+            ),
+            (
+                vec![shielded(NEW_5)],
+                ZcashAddressOwned,
+                ZcashAddressNotOwned,
+            ),
+            (
+                vec![shielded(NEW_0), transparent(&ours)],
+                ZcashAddressOwned,
+                ZcashAddressNotOwned,
+            ),
+            (
+                vec![shielded(NEW_5), transparent(&ours)],
+                ZcashAddressNotOwned,
+                ZcashAddressNotOwned,
+            ),
+            (
+                vec![shielded(NEW_0), transparent(&theirs)],
+                ZcashAddressNotOwned,
+                ZcashAddressNotOwned,
+            ),
+            (
+                vec![shielded(NEW_CHANGE)],
+                ZcashAddressNotOwned,
+                ZcashAddressNotOwned,
+            ),
+            (
+                vec![shielded(OLD_0)],
+                ZcashOldAddressOwned,
+                ZcashAddressOwned,
+            ),
+            (
+                vec![shielded(OLD_0), transparent(&ours)],
+                ZcashOldAddressOwned,
+                ZcashAddressOwned,
+            ),
+            (
+                vec![shielded(THEIRS_0)],
+                ZcashAddressNotOwned,
+                ZcashAddressNotOwned,
+            ),
+        ] {
+            let text = address(receivers);
+            for (pairing, expected) in [(Some(pairing), with_key), (None, without_key)] {
+                PAIRING.set(pairing);
+                assert_eq!(check(text.clone()) as u32, expected as u32, "{text}");
+            }
+        }
+    }
 
     /// The screen lays out a payment of two notes with a full memo to each of two recipients,
     /// and a key switch of 40 notes. A memo of 300 line feeds is refused, and so are 24
