@@ -40,9 +40,8 @@ const HEADER: u32 = 7 | 1 << 31;
 /// The v7 version group id.
 const VERSION_GROUP_ID: u32 = 0x8787_a320;
 
-/// The memo every output carries: ZIP 302's empty memo. A request has no memos, and the
-/// device encrypts each output itself, so no memo reaches the chain that it didn't show.
-const EMPTY_MEMO: [u8; 512] = {
+/// ZIP 302's empty memo.
+pub(crate) const EMPTY_MEMO: [u8; 512] = {
     let mut memo = [0; 512];
     memo[0] = 0xf6;
     memo
@@ -61,11 +60,11 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    /// Encrypts `note` with an empty memo, so that `ovk` recovers it. The ephemeral key
-    /// comes from the note's `rseed` (ZIP 212), so the device and the wallet get the same
-    /// bytes from the same full note.
-    fn encrypt(ovk: &OutgoingViewingKey, note: &Note) -> Result<Self, String> {
-        let output = JoinSplitOutput::rebuild(ovk, *note, EMPTY_MEMO)
+    /// Encrypts `note` with `memo`, so that `ovk` recovers it. The ephemeral key comes from
+    /// the note's `rseed` (ZIP 212), so the device and the wallet get the same bytes from
+    /// the same full note and memo.
+    fn encrypt(ovk: &OutgoingViewingKey, note: &Note, memo: &[u8; 512]) -> Result<Self, String> {
+        let output = JoinSplitOutput::rebuild(ovk, *note, *memo)
             .map_err(|_| "an output isn't an Ironwood note")?;
         Ok(Self {
             cmx: output.cmx().to_bytes(),
@@ -119,7 +118,7 @@ impl JoinSplit {
         let outputs: Vec<_> = notes
             .outputs
             .iter()
-            .map(|&(address, value, rseed)| (address, NoteValue::from_raw(value), rseed))
+            .map(|(address, value, rseed, _)| (*address, NoteValue::from_raw(*value), *rseed))
             .collect();
         let outputs = outputs
             .try_into()
@@ -138,8 +137,9 @@ impl JoinSplit {
             value_balance: rebuilt.value_balance(),
             outputs: made
                 .iter()
-                .map(|(note, scope)| {
-                    Output::encrypt(&new.to_ovk(scope.unwrap_or(Scope::External)), note)
+                .zip(&notes.outputs)
+                .map(|((note, scope), (.., memo))| {
+                    Output::encrypt(&new.to_ovk(scope.unwrap_or(Scope::External)), note, memo)
                 })
                 .collect::<Result<_, _>>()?,
         };

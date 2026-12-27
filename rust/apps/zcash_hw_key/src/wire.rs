@@ -1,10 +1,11 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 10), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 11), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit and each spend of old Orchard notes, the full notes the device checks it
 //! against.
 
 use alloc::{
+    boxed::Box,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -20,7 +21,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -30,15 +31,20 @@ const PAYMENT_REQUEST: u8 = 5;
 const PAYMENT_RESPONSE: u8 = 6;
 
 /// A JoinSplit's notes: the full input notes, so the device can recompute their nullifiers,
-/// and each output's recipient, value and `rseed`. Output `i` takes the nullifier of input
-/// `i` as its `rho`. Zero-value notes fill the slots that the JoinSplit's size leaves over.
+/// and each output's recipient, value, `rseed` and memo. Output `i` takes the nullifier of
+/// input `i` as its `rho`. Zero-value notes fill the slots that the JoinSplit's size leaves
+/// over.
 #[derive(Clone, Debug)]
 pub struct Notes {
     /// The notes it spends.
     pub inputs: Vec<Note>,
     /// The notes it makes, before their `rho` is set.
-    pub outputs: Vec<(Address, u64, [u8; 32])>,
+    pub outputs: Vec<(Address, u64, [u8; 32], Memo)>,
 }
+
+/// An output's memo as the note encryption takes it, padded with zeros (ZIP 302). Boxed to
+/// keep it off the device's stack.
+pub type Memo = Box<[u8; 512]>;
 
 /// The old Orchard notes that one OrchardRecovery proof spends. Zero-value notes fill the
 /// slots that the wallet leaves over.
@@ -256,13 +262,24 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| "invalid note".to_string())
     }
 
-    /// The next output's recipient, value and `rseed`.
-    fn output(&mut self) -> Result<(Address, u64, [u8; 32]), String> {
+    /// The next output's recipient, value, `rseed` and memo.
+    fn output(&mut self) -> Result<(Address, u64, [u8; 32], Memo), String> {
         Ok((
             self.address()?,
             u64::from_le_bytes(self.array()?),
             self.array()?,
+            self.memo()?,
         ))
+    }
+
+    /// The next memo, which the wallet sends without the zeros that pad it.
+    fn memo(&mut self) -> Result<Memo, String> {
+        let bytes = self.bytes()?;
+        let mut memo = Box::new([0; 512]);
+        memo.get_mut(..bytes.len())
+            .ok_or("a memo is longer than 512 bytes")?
+            .copy_from_slice(bytes);
+        Ok(memo)
     }
 
     /// The next count, then each JoinSplit's input and output counts and its notes, for a
@@ -313,6 +330,7 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use alloc::vec;
 
     /// Encodes a request the way the wallet does.
     pub(crate) fn encode(request: &Request) -> Vec<u8> {
@@ -350,10 +368,15 @@ pub(crate) mod tests {
             for note in &notes.inputs {
                 put_note(out, note);
             }
-            for (address, value, rseed) in &notes.outputs {
+            for (address, value, rseed, memo) in &notes.outputs {
                 out.extend_from_slice(&address.to_raw_address_bytes());
                 out.extend_from_slice(&value.to_le_bytes());
                 out.extend_from_slice(rseed);
+                let len = memo
+                    .iter()
+                    .rposition(|&byte| byte != 0)
+                    .map_or(0, |at| at + 1);
+                put_bytes(out, &memo[..len]);
             }
         }
     }
@@ -371,28 +394,45 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x0a\x01");
+        assert_eq!(export, b"HWKS\x0b\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 9;
+        version[4] = 10;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
         });
         assert_eq!(
             Request::decode(&version).err().as_deref(),
-            Some("not a version 10 key switch payload")
+            Some("not a version 11 key switch payload")
         );
         for bad in [
             &trailing[..],
-            b"HWKS\x0a\x03",
+            b"HWKS\x0b\x03",
             &export[..5],
             &empty_payment[..],
         ] {
             assert!(Request::decode(bad).is_err());
         }
+    }
+
+    /// A memo of up to 512 bytes is padded with zeros, and a longer one is refused.
+    #[test]
+    fn reads_memos_of_up_to_512_bytes() {
+        let read = |len| {
+            let mut field = Vec::new();
+            put_bytes(&mut field, &vec![b'a'; len]);
+            Reader::over(&field).memo()
+        };
+        let padded = [&[b'a'; 511][..], &[0]].concat();
+        assert_eq!(read(511).unwrap()[..], padded);
+        assert_eq!(read(512).unwrap()[..], [b'a'; 512]);
+        assert_eq!(
+            read(513).err().as_deref(),
+            Some("a memo is longer than 512 bytes")
+        );
     }
 }

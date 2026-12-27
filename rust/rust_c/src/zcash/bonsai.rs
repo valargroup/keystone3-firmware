@@ -277,30 +277,22 @@ fn review(
 /// The tallest review, in pixels, that the screen lays out in full. The review stacks its
 /// rows in one container, and LVGL, built without `LV_USE_LARGE_COORD`, reads a position
 /// or height above `LV_COORD_MAX` as a special value, so rows past it overlap or vanish.
-const MAX_HEIGHT: usize = 8191;
+pub(super) const MAX_HEIGHT: usize = 8191;
 /// The line height of the review font in the interface language with the tallest one.
 const LINE: usize = 30;
 /// The width that the review wraps an address, memo or item value at.
 const ROW_WIDTH: usize = 360;
 
 /// An upper bound on the height of `review` in pixels, as `GuiZcashOverviewWithDataAndHeight`
-/// lays it out in any interface language. The network, amount and fee items are 62 px each,
-/// plus their value's lines when it wraps under the title, and 16 px apart. Each pool's
-/// section follows. An output's row wraps its address and then its memo, and a shielded
-/// input's shows `<shielded>` on one line.
+/// lays it out in any interface language: the network, amount and fee items, then each
+/// pool's section. A shielded input's row shows `<shielded>` on one line.
 fn height(review: &Review) -> usize {
-    let items: usize = [
-        network_name(review.network).into(),
-        zec(review.total_zat),
-        zec(review.fee_zat),
-    ]
-    .iter()
-    .map(|value| 16 + 62 + LINE * lines(value))
-    .sum();
-    let output = |coin: &ReviewedCoin| {
-        let memo = coin.memo.as_ref();
-        lines(&coin.address) + memo.map_or(0, |memo| lines(&format!("Memo: {memo}")))
-    };
+    let items = items(&[
+        network_name(review.network),
+        &zec(review.total_zat),
+        &zec(review.fee_zat),
+    ]);
+    let output = |coin: &ReviewedCoin| output_lines(&coin.address, coin.memo.as_deref());
     let transparent = review.inputs.iter().map(|coin| lines(&coin.address));
     let shielded = |pool: &ReviewedPool| {
         let inputs = pool.inputs.iter().map(|_| 1);
@@ -312,12 +304,24 @@ fn height(review: &Review) -> usize {
         + shielded(&review.ironwood)
 }
 
+/// An upper bound on the height of the items above the pools' sections, which show `values`.
+/// Each is 62 px, plus its value's lines when it wraps under the title, and 16 px apart.
+pub(super) fn items(values: &[&str]) -> usize {
+    let values = values.iter();
+    values.map(|value| 16 + 62 + LINE * lines(value)).sum()
+}
+
+/// An upper bound on the lines that an output's row wraps its address and then its memo to.
+pub(super) fn output_lines(address: &str, memo: Option<&str>) -> usize {
+    lines(address) + memo.map_or(0, |memo| lines(&format!("Memo: {memo}")))
+}
+
 /// An upper bound on the height of a pool's section whose rows wrap to `rows` lines each, or
 /// 0 without rows, since the screen then leaves the pool out. Its label sits 24 px below the
 /// item before it, then the From and To lists, each 24 px below with 16 px padding above and
 /// below and a 30 px title. A row is a 16 px margin and a 30 px line for its index and
 /// amount, above its wrapped text.
-fn section(rows: impl Iterator<Item = usize>) -> usize {
+pub(super) fn section(rows: impl Iterator<Item = usize>) -> usize {
     let rows: usize = rows.map(|lines| 16 + 30 + LINE * lines).sum();
     if rows == 0 {
         return 0;

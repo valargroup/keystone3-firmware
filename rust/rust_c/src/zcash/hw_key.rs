@@ -6,7 +6,10 @@
 //! signing screens. The check, parse and sign calls hand a payload that starts with
 //! [`wire::MAGIC`] to these helpers, which check it again at each step.
 
-use super::{bonsai::zec, structs::DisplayPczt};
+use super::{
+    bonsai::{items, output_lines, section, zec, MAX_HEIGHT},
+    structs::DisplayPczt,
+};
 use crate::common::{types::PtrBytes, utils::convert_c_char};
 use crate::{extract_array, extract_array_mut};
 use alloc::{format, string::String, vec, vec::Vec};
@@ -15,7 +18,7 @@ use app_zcash::{
     pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo},
 };
 use app_zcash_hw_key::{
-    review::{self, Checked, Keys},
+    review::{self, Checked, Keys, ReviewedOutput},
     wire, Record, RecordError, Secrets, PAIRING_BYTES, RECORD_BYTES,
 };
 use zcash_vendor::{
@@ -113,7 +116,8 @@ pub(super) fn handles(data: &[u8]) -> bool {
 /// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
 /// without the seed. Only account 0 has the key, and only once unlock opened its record.
 /// Requests come by QR only: over USB the device signs on a task with a smaller stack than
-/// the W375 signer needs.
+/// the W375 signer needs. Refuses a review that the screen can't lay out in full, such as one
+/// with a memo of 300 line feeds. The device signs only what passed this.
 pub(super) fn check(
     data: &[u8],
     ufvk: &str,
@@ -133,7 +137,46 @@ pub(super) fn check(
         .and_then(|ufvk| ufvk.orchard().map(|fvk| fvk.to_bytes()))
         .and_then(|fvk| Keys::new(&fvk, &pairing))
         .ok_or_else(|| refused("the account has no Orchard viewing key"))?;
-    review::check(&keys, data).map_err(refused)
+    let checked = review::check(&keys, data).map_err(refused)?;
+    let (review, notice) = match &checked {
+        Checked::Export => return Ok(checked),
+        Checked::KeySwitch { review, .. } => (review, KEY_SWITCH_NOTICE),
+        Checked::Payment(review) => (review, ""),
+    };
+    let (orchard, inputs) = (review.orchard_inputs.len(), review.inputs.len());
+    if height(notice, orchard, inputs, &review.outputs) > MAX_HEIGHT {
+        return Err(refused("the review is too long for the screen"));
+    }
+    Ok(checked)
+}
+
+/// What the review of a key switch says first.
+const KEY_SWITCH_NOTICE: &str = "Key switch. It spends notes at the wallet's old addresses. The \
+                                 change goes to an address that needs this device to sign every \
+                                 payment.";
+
+/// An upper bound on the height in pixels of a review that starts with `notice` and lists
+/// `orchard` old Orchard notes, `inputs` Ironwood ones and `outputs`, as `bonsai::height` is
+/// of a transparent Bonsai payment's. No amount is longer than the largest one.
+fn height(notice: &str, orchard: usize, inputs: usize, outputs: &[ReviewedOutput]) -> usize {
+    let amount = zec(u64::MAX);
+    let spent = |notes| core::iter::repeat(1).take(notes);
+    let made = outputs
+        .iter()
+        .map(|output| output_lines(recipient(output), output.memo.as_deref()));
+    items(&[notice, &amount, &amount])
+        + section(spent(orchard))
+        + section(spent(inputs).chain(made))
+}
+
+/// What the screen shows for the recipient of `output`. An internal address means nothing to
+/// the user.
+fn recipient(output: &ReviewedOutput) -> &str {
+    if output.change {
+        "<internal-address>"
+    } else {
+        &output.address
+    }
 }
 
 /// The request in the form of the Zcash transaction screen. A transaction lists the notes
@@ -158,13 +201,7 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
             );
             return Ok(display);
         }
-        Checked::KeySwitch { review, .. } => (
-            review,
-            Some(
-                "Key switch. It spends notes at the wallet's old addresses. The change goes to \
-                 an address that needs this device to sign every payment.",
-            ),
-        ),
+        Checked::KeySwitch { review, .. } => (review, Some(KEY_SWITCH_NOTICE)),
         Checked::Payment(review) => (review, None),
     };
     let spent = |inputs: &[u64]| {
@@ -180,16 +217,12 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
         .iter()
         .map(|output| {
             ParsedTo::new(
-                if output.change {
-                    "<internal-address>".into()
-                } else {
-                    output.address.clone()
-                },
+                recipient(output).into(),
                 zec(output.value),
                 output.value,
                 output.change,
                 false,
-                None,
+                output.memo.clone(),
                 output.mine,
             )
         })
@@ -275,4 +308,30 @@ fn write_record(record: &[u8]) {
 /// A refused request.
 fn refused(why: impl Into<String>) -> ZcashError {
     ZcashError::InvalidDataError(format!("hardware wallet key: {}", why.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The screen lays out a payment of two notes with a full memo to each of two recipients,
+    /// and a key switch of 40 notes. A memo of 300 line feeds is refused, and so are 24
+    /// recipients.
+    #[test]
+    fn bounds_the_review() {
+        let output = |memo: Option<&str>| ReviewedOutput {
+            address: "u".repeat(141),
+            value: 1,
+            change: false,
+            mine: false,
+            memo: memo.map(Into::into),
+        };
+        let words = "a ".repeat(256);
+        let feeds = "\n".repeat(300);
+        assert!(height("", 0, 2, &[output(Some(&words)), output(Some(&words))]) <= MAX_HEIGHT);
+        assert!(height(KEY_SWITCH_NOTICE, 20, 20, &[output(None), output(None)]) <= MAX_HEIGHT);
+        assert!(height("", 0, 2, &[output(Some(&feeds))]) > MAX_HEIGHT);
+        let many: Vec<_> = (0..24).map(|_| output(None)).collect();
+        assert!(height("", 0, 2, &many) > MAX_HEIGHT);
+    }
 }

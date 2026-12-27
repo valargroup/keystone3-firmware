@@ -20,7 +20,7 @@ use zcash_protocol::consensus::NetworkType;
 
 use crate::{
     signing_key,
-    tx::{JoinSplit, OrchardSpend, Transaction},
+    tx::{JoinSplit, OrchardSpend, Transaction, EMPTY_MEMO},
     wire::{Notes, OrchardNotes, Request, Response},
     Rebuilt, Secrets, PAIRING_BYTES,
 };
@@ -92,7 +92,7 @@ pub struct Review {
     pub inputs: Vec<u64>,
     /// The same for the old Orchard notes that a key switch spends.
     pub orchard_inputs: Vec<u64>,
-    /// Each output with value.
+    /// Each output with a value or a memo.
     pub outputs: Vec<ReviewedOutput>,
     /// What it spends that no output takes.
     pub fee: u64,
@@ -109,6 +109,8 @@ pub struct ReviewedOutput {
     pub change: bool,
     /// Whether it pays an external new address of the wallet.
     pub mine: bool,
+    /// The text of its memo, or `None` for the empty memo.
+    pub memo: Option<String>,
 }
 
 /// Checks `request` against `keys`, and reviews its transaction. Refuses a key switch with
@@ -211,7 +213,8 @@ fn sign(key: &SigningKey, sighash: &[u8; 32]) -> Result<Vec<u8>, String> {
 /// each JoinSplit and each spend of Orchard notes against its notes and computes the SigHash.
 /// Refuses an input that isn't at the wallet's old addresses for a key switch or its new ones
 /// for a payment, a JoinSplit or spend that isn't the one its notes make, a note spent twice,
-/// a transaction that adds value to the pools and a fee that isn't what they release.
+/// a memo that [`shown_memo`] refuses, any memo in a key switch or on change, a transaction
+/// that adds value to the pools and a fee that isn't what they release.
 fn review(
     keys: &Keys,
     transaction: &[u8],
@@ -219,11 +222,8 @@ fn review(
     orchard: Option<&[OrchardNotes]>,
 ) -> Result<(Transaction, Review), String> {
     let transaction = Transaction::parse(transaction, orchard.is_some())?;
-    let from = if orchard.is_some() {
-        &keys.old
-    } else {
-        &keys.new
-    };
+    let key_switch = orchard.is_some();
+    let from = if key_switch { &keys.old } else { &keys.new };
     let orchard = orchard.unwrap_or_default();
     let spends = (transaction.orchard.as_ref()).map_or(&[][..], |bundle| &bundle.spends);
     if notes.len() != transaction.joinsplits.len() || orchard.len() != spends.len() {
@@ -256,12 +256,21 @@ fn review(
             nullifiers.push(nullifier);
         }
         inputs.extend(values(&notes.inputs));
-        for (note, scope) in made.iter().filter(|(note, _)| note.value().inner() != 0) {
+        for ((note, scope), (.., memo)) in made.iter().zip(&notes.outputs) {
+            let change = *scope == Some(Scope::Internal);
+            if (key_switch || change) && **memo != EMPTY_MEMO {
+                return Err("a key switch and change can't carry a memo".into());
+            }
+            let memo = shown_memo(memo)?;
+            if note.value().inner() == 0 && memo.is_none() {
+                continue;
+            }
             outputs.push(ReviewedOutput {
                 address: address(&note.recipient()),
                 value: note.value().inner(),
-                change: *scope == Some(Scope::Internal),
+                change,
                 mine: *scope == Some(Scope::External),
+                memo,
             });
         }
     }
@@ -282,6 +291,22 @@ fn review(
         sighash: transaction.sighash(),
     };
     Ok((transaction, review))
+}
+
+/// What the screen shows for a memo: its text, or `None` for the empty memo. Refuses one that
+/// the screen can't show for what it is: bytes that aren't text, text without a character,
+/// and text with anything but printable ASCII and line feeds. The screen draws other
+/// controls as nothing and almost every other character as the same placeholder box.
+fn shown_memo(memo: &[u8; 512]) -> Result<Option<String>, String> {
+    if *memo == EMPTY_MEMO {
+        return Ok(None);
+    }
+    let text = core::str::from_utf8(memo).unwrap_or_default();
+    let text = text.trim_end_matches('\0');
+    if text.is_empty() || !text.bytes().all(|byte| matches!(byte, b'\n' | b' '..=b'~')) {
+        return Err("an output has a memo that the screen can't show".into());
+    }
+    Ok(Some(text.into()))
 }
 
 /// The values of `notes` but the zero-value ones, which only fill the slots that a proof's size
@@ -308,7 +333,11 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::{tx::OrchardBundle, wire::tests::encode, Record};
+    use crate::{
+        tx::OrchardBundle,
+        wire::{tests::encode, Memo},
+        Record,
+    };
     use orchard::{
         bundle::commitments::OpaquePayloadHash,
         hardware_wallet::KEY_SWITCH_INPUTS,
@@ -374,6 +403,13 @@ mod tests {
         }
     }
 
+    /// The memo of `bytes`, padded with zeros.
+    fn memo(bytes: &[u8]) -> Memo {
+        let mut memo = Memo::new([0; 512]);
+        memo[..bytes.len()].copy_from_slice(bytes);
+        memo
+    }
+
     /// The notes of a JoinSplit from wallet 7 that takes `size` notes, for a fee of 0.0001
     /// ZEC. Of two it pays wallet 9 and keeps the rest as change, and of five it has
     /// zero-value notes in the slots it doesn't use. Of ten it's a key switch to change.
@@ -409,7 +445,7 @@ mod tests {
                 .collect(),
             outputs: (3..)
                 .zip(outputs)
-                .map(|(salt, (address, value))| (address, value, [salt; 32]))
+                .map(|(salt, (address, value))| (address, value, [salt; 32], memo(b"\xf6")))
                 .collect(),
         }
     }
@@ -481,7 +517,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "09f05f91019879dc8f692499b5d95fd5efd8bf6f8948cb1853880e3fa7564501",
+                "e82f82db217d62581dc14d8a99e750e3ec888248904b44f451e4bddfc71fbe6b",
                 "54c8ec79bb371ece8503a8d13287faa0a7f1a4b0b5d1f84a97f55f41fec4bab2",
             ),
             (
@@ -493,7 +529,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "a56601590a4dc0de251cc7c1bac6aed021c98f6817453dd9666485f57ad5e632",
+                "1279e9d6e9d74a8a68b8d0a6c36eeb233df53fd21552239660da4d8de4427931",
                 "4a4ba30c80823225517ec365d7635183adc3a44da3fb4fe398779064224a323a",
             ),
         ] {
@@ -516,6 +552,97 @@ mod tests {
         }
     }
 
+    /// A payment's memos are encrypted into its outputs and shown next to them, one on an
+    /// output without value too. The transaction can't carry another memo than the request.
+    #[test]
+    fn a_payment_shows_its_memos() {
+        let mut notes = draft(5);
+        notes.outputs[0].3 = memo(b"Invoice 42\nThanks, Bob!");
+        notes.outputs[2].3 = memo(&[b'~'; 512]);
+        notes.outputs[4].3 = memo(b"No value, only a memo");
+        let transaction = unsigned(&[notes.clone()]).encode();
+        let request = payment_request(transaction.clone(), vec![notes]);
+        let Ok(Checked::Payment(review)) = check(&unlocked(), &request) else {
+            panic!("not a payment");
+        };
+        let longest = "~".repeat(512);
+        let shown: Vec<_> = review
+            .outputs
+            .iter()
+            .map(|output| (output.value, output.memo.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (50_000, Some("Invoice 42\nThanks, Bob!")),
+                (10_000, None),
+                (20_000, Some(&longest)),
+                (20_000, None),
+                (0, Some("No value, only a memo")),
+            ]
+        );
+        // The Vizor key switch demo's wallet encodes the same payment to these bytes and
+        // computes this SigHash.
+        assert_eq!(
+            digest(&request),
+            "d90900bd9af24e3d552848778c348c029196609c7d7035e57b106796e2e4d013"
+        );
+        assert_eq!(
+            hex::encode(review.sighash),
+            "128ef496f6fd4c8d49f608ba7e0772bbbd8ea49af14f00e6dbf202b3e6c17529"
+        );
+
+        let hidden = payment_request(transaction, vec![draft(5)]);
+        assert_eq!(
+            check(&unlocked(), &hidden).err().as_deref(),
+            Some("a JoinSplit isn't the one its notes make")
+        );
+    }
+
+    /// The device signs no memo that it can't show, and none in a key switch or on change,
+    /// zero-value outputs included.
+    #[test]
+    fn refuses_memos_it_does_not_show() {
+        let (secrets, _, stored) = device();
+        let with_memo = |size, output: usize, bytes: &[u8]| {
+            let mut notes = draft(size);
+            notes.outputs[output].3 = memo(bytes);
+            if size == KEY_SWITCH_INPUTS {
+                key_switch_request(&notes, 0)
+            } else {
+                payment_request(unsigned(&[notes.clone()]).encode(), vec![notes])
+            }
+        };
+        let unshown = "an output has a memo that the screen can't show";
+        let misplaced = "a key switch and change can't carry a memo";
+        let mut cases = vec![
+            (with_memo(2, 1, b"change"), misplaced),
+            (with_memo(5, 3, b""), misplaced),
+            (with_memo(KEY_SWITCH_INPUTS, 0, b"change"), misplaced),
+            (with_memo(KEY_SWITCH_INPUTS, 1, b"no value"), misplaced),
+        ];
+        for bytes in [
+            &b""[..],
+            b"\xf6\x01",
+            b"\xff\x01\x02",
+            b"pay\0Bob",
+            b"pay\tBob",
+            b"pay\r\nBob",
+            b"pay\x7f",
+            "caf\u{e9}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+            b"\x80",
+        ] {
+            cases.push((with_memo(2, 0, bytes), unshown));
+        }
+        // A zero-value output, which doesn't show without a memo.
+        cases.push((with_memo(5, 4, b"\xff"), unshown));
+        for (request, why) in cases {
+            let answered = answer(secrets, stored, &request, no_prover);
+            assert_eq!(answered.response.err().as_deref(), Some(why));
+        }
+    }
+
     /// The device signs the SigHash it computed with its stored key.
     #[test]
     fn a_payment_is_signed() {
@@ -526,7 +653,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0a\x06");
+        assert_eq!(response[..6], *b"HWKS\x0b\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -550,7 +677,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0a\x02");
+        assert_eq!(response[..6], *b"HWKS\x0b\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -622,7 +749,7 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "322d72a707627858b95bdbfc8058797a4648c9f1aa874d328672a581f85de51b"
+            "37ab55a6326fb319095ecae3baf595576b1244e82c0ea1bfa18b6e748f4e75aa"
         );
         assert_eq!(
             hex::encode(review.sighash),
@@ -702,7 +829,7 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "b78f25dc61c05b9399c154a3b2067b3f393286b9d02a998e6f95884b3fbced71"
+            "f1cabe08a99228c443893d9c416f651d0360b3ff356d0464710569cc06bcdf1b"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
@@ -727,7 +854,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x0a\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x0b\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or
