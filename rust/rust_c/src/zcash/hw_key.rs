@@ -199,14 +199,38 @@ const KEY_SWITCH_NOTICE: &str = "Key switch. It spends notes at the wallet's old
 /// `orchard` old Orchard notes, `inputs` Ironwood ones and `outputs`, as `bonsai::height` is
 /// of a transparent Bonsai payment's. No amount is longer than the largest one.
 fn height(notice: &str, orchard: usize, inputs: usize, outputs: &[ReviewedOutput]) -> usize {
-    let amount = zec(u64::MAX);
+    let fee = zec(u64::MAX);
+    let amount = if notice.is_empty() {
+        fee.clone()
+    } else {
+        kept(u64::MAX)
+    };
     let spent = |notes| core::iter::repeat(1).take(notes);
     let made = outputs
         .iter()
         .map(|output| output_lines(recipient(output), output.memo.as_deref()));
-    items(&[notice, &amount, &amount])
-        + section(spent(orchard))
-        + section(spent(inputs).chain(made))
+    items(&[notice, &amount, &fee]) + section(spent(orchard)) + section(spent(inputs).chain(made))
+}
+
+/// What the Amount row says when a key switch keeps all of `value` in the wallet.
+fn kept(value: u64) -> String {
+    format!("{}, kept in this wallet", zec(value))
+}
+
+/// What the Amount row shows: what `outputs` send to anyone but the wallet's change address.
+/// A key switch normally sends nothing, and then the row says what it keeps. So a bare amount
+/// always means that money goes to an address in the list. `None` if the values overflow.
+fn amount(outputs: &[ReviewedOutput], key_switch: bool) -> Option<String> {
+    let total = |change: bool| {
+        let outputs = outputs.iter().filter(|output| output.change == change);
+        outputs
+            .map(|output| output.value)
+            .try_fold(0u64, u64::checked_add)
+    };
+    Some(match total(false)? {
+        0 if key_switch => kept(total(true)?),
+        sent => zec(sent),
+    })
 }
 
 /// What the screen shows for the recipient of `output`. An internal address means nothing to
@@ -267,17 +291,13 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
             )
         })
         .collect();
-    let sent = review
-        .outputs
-        .iter()
-        .filter(|output| !output.change)
-        .try_fold(0u64, |sum, output| sum.checked_add(output.value))
+    let amount = amount(&review.outputs, notice.is_some())
         .ok_or_else(|| refused("the payment's outputs overflow"))?;
     let mut display = DisplayPczt::from(&ParsedPczt::new(
         None,
         orchard,
         Some(ParsedOrchard::new(spent(&review.inputs), to)),
-        zec(sent),
+        amount,
         zec(review.fee),
         false,
     ));
@@ -497,5 +517,25 @@ mod tests {
         assert!(height("", 0, 2, &[output(Some(&feeds))]) > MAX_HEIGHT);
         let many: Vec<_> = (0..24).map(|_| output(None)).collect();
         assert!(height("", 0, 2, &many) > MAX_HEIGHT);
+    }
+
+    /// The Amount row of a key switch says what it keeps, unless some of it goes to another
+    /// address. A payment's leaves out the change.
+    #[test]
+    fn a_key_switch_shows_what_it_keeps() {
+        let output = |value, change| ReviewedOutput {
+            address: "u".repeat(141),
+            value,
+            change,
+            mine: false,
+            memo: None,
+        };
+        let shown = |outputs: &[_], key_switch| amount(outputs, key_switch).unwrap();
+        let (kept, sent) = (output(399_812_000, true), output(300_000_000, false));
+        assert_eq!(shown(&[kept], true), "3.99812 ZEC, kept in this wallet");
+        assert_eq!(shown(&[sent], true), "3 ZEC");
+        let payment = [output(300_000_000, false), output(99_812_000, true)];
+        assert_eq!(shown(&payment, true), "3 ZEC");
+        assert_eq!(shown(&payment, false), "3 ZEC");
     }
 }
