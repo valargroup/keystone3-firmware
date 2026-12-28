@@ -2,17 +2,16 @@
 name = "app_zcash_hw_key"
 version = "0.1.0"
 edition = "2021"
-description = "The Keystone side of the hardware wallet key switch: its W375 Bonsai key, the record that stores its public part, and the review and signing of payments."
+description = "The Keystone side of the hardware wallet key switch: its Bonsai Lite key, the record that stores its public part, and the review and signing of payments."
 
 [dependencies]
 # The key commitment, its trapdoor and the Bonsai key's derivation from `sk`, without the
 # prover. The circuit pins live in the workspace's [patch.crates-io].
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.7", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet"] }
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.9", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet"] }
 # Only for its feature, which `zcash_vendor` sets on `pasta_curves` too. Inlined field
 # arithmetic outgrows the device's instruction cache, and made unlocking 25 s slower.
-zakura-pasta-curves = { version = "=8.0.0-alpha.7", default-features = false, features = ["uninline-portable"] }
-# The W375 signer, at the rev with `SigningKey::from_seed_and_top_leaves`.
-bonsai = { package = "zpq-blake2-160", version = "=0.4.0", default-features = false, features = ["sign", "v2"] }
+zakura-pasta-curves = { version = "=8.0.0-alpha.9", default-features = false, features = ["uninline-portable"] }
+bonsai = { package = "zpq-blake2-144", version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 blake2b_simd = { workspace = true }
 hex = { workspace = true }
 subtle = { version = "2.6", default-features = false }
@@ -24,4 +23,4 @@ zip32 = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 # The tests' indexed addresses.
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.7", default-features = false, features = ["zip32-addresses"] }
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.9", default-features = false, features = ["zip32-addresses"] }

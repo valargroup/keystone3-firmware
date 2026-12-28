@@ -340,7 +340,7 @@ static char g_zcashBonsaiKey[ZCASH_BONSAI_KEY_HEX_LEN + 1] = {0};
 static char g_zcashBonsaiKeyBlob[ZCASH_BONSAI_KEY_BLOB_LEN + 1] = {0};
 #endif
 #ifdef FEATURE_ZCASH_HW_KEY
-// The stored record of the hardware wallet key switch's W375 key: its public key, its top tree's
+// The stored record of the hardware wallet key switch's Bonsai key: its public key, its top tree's
 // leaves and a MAC under a key from the seed.
 #define ZCASH_HW_KEY_RECORD_LEN                 18505
 // That key's public key then the trapdoor secret `s`, which pairing hands the phone, or all
@@ -1435,7 +1435,7 @@ static int32_t WriteZcashHwKeyRecord(uint8_t accountIndex, const uint8_t *record
            SUCCESS_CODE : ERR_GENERAL_FAIL;
 }
 
-/// Checks the stored record of the hardware wallet key switch's W375 key against the seed, then
+/// Checks the stored record of the hardware wallet key switch's Bonsai key against the seed, then
 /// keeps the key's pairing values in RAM. When the record is missing, as on the first unlock
 /// after setup, or fails its MAC, builds the key from the seed and stores a new record. Does
 /// nothing for a passphrase wallet or an account without Zcash. A 12 or 18-word seed gets a key,

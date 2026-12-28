@@ -5,7 +5,7 @@
 
 use alloc::{format, string::String, vec, vec::Vec};
 
-use bonsai::v2::{SigningKey, PUBLIC_KEY_BYTES};
+use bonsai::{SigningKey, PUBLIC_KEY_BYTES};
 use orchard::{
     hardware_wallet::{
         bonsai_viewing_key, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
@@ -155,7 +155,7 @@ pub struct Answer {
 
 /// Checks `request` again with the keys from `secrets` and the record in `stored`, and
 /// answers it: the keys for pairing, the authorization proof from `prove` for a key switch,
-/// or a signature over a payment's SigHash. The W375 key is restored from the record, or
+/// or a signature over a payment's SigHash. The Bonsai key is restored from the record, or
 /// rebuilt when the record fails, for this answer only.
 ///
 /// `prove` makes orchard's key switch authorization proof for `sk`, `extra` and `r`, signing
@@ -522,8 +522,8 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "e82f82db217d62581dc14d8a99e750e3ec888248904b44f451e4bddfc71fbe6b",
-                "54c8ec79bb371ece8503a8d13287faa0a7f1a4b0b5d1f84a97f55f41fec4bab2",
+                "02f5636df465bcceff67ec38ebf6cca30eb9a75873484b03922357a38b15bf44",
+                "d0f8dd1b9f502bd83277b7dee01a6e66b040d6d5aa391cc82b2c00c50a007097",
             ),
             (
                 5,
@@ -534,8 +534,8 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "1279e9d6e9d74a8a68b8d0a6c36eeb233df53fd21552239660da4d8de4427931",
-                "4a4ba30c80823225517ec365d7635183adc3a44da3fb4fe398779064224a323a",
+                "992457bda7082f664b335815a3d5239d49ef2ea7a471313cdcaa95addf746cef",
+                "d3ac85c0b80ef9cb4f0e7e784565344c77492c687f27c287b0e0bf8222278c7c",
             ),
         ] {
             let request = payment_request(unsigned(&[draft(size)]).encode(), vec![draft(size)]);
@@ -590,11 +590,11 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "d90900bd9af24e3d552848778c348c029196609c7d7035e57b106796e2e4d013"
+            "e94c6382c90dbe2328f0e20044fa80244e91f6507f1b56dfab5e624b10d3e60c"
         );
         assert_eq!(
             hex::encode(review.sighash),
-            "128ef496f6fd4c8d49f608ba7e0772bbbd8ea49af14f00e6dbf202b3e6c17529"
+            "e82475d0a3836e3b4d0ae28698a570917becd3a2e8ab7a8ac25b4768d5bba623"
         );
 
         let hidden = payment_request(transaction, vec![draft(5)]);
@@ -658,16 +658,16 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0b\x06");
+        assert_eq!(response[..6], *b"HWKS\x0c\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
-        assert_eq!(len, 9_134u32.to_le_bytes());
-        assert!(bonsai::v2::verify(
+        assert_eq!(len, 8_954u32.to_le_bytes());
+        assert!(bonsai::verify(
             record.public_key(),
             &sighash,
             BONSAI_V2.context,
-            signature.try_into().unwrap()
+            signature
         ));
     }
 
@@ -682,7 +682,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0b\x02");
+        assert_eq!(response[..6], *b"HWKS\x0c\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -754,11 +754,11 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "37ab55a6326fb319095ecae3baf595576b1244e82c0ea1bfa18b6e748f4e75aa"
+            "88fa8c354a425b168be7b66ef49b5bf850f1eff8e2ebfa3eb2d3c9fd53725e81"
         );
         assert_eq!(
             hex::encode(review.sighash),
-            "63a676c8e7c26e03db4a2e9e49373a4e1215649661146ee5f0820e9c151ded02"
+            "b04171722e23f10f147abdcf5f2cb4619bb62ac28d1bc6fc80597aab540a0a44"
         );
     }
 
@@ -834,14 +834,14 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "f1cabe08a99228c443893d9c416f651d0360b3ff356d0464710569cc06bcdf1b"
+            "739cd66a61d4ed7cb4e122315a073f9f6622552dfb800386f166010577665686"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
         };
         assert_eq!(
             hex::encode(review.sighash),
-            "9f9d12469524d281aa5a0e6738e7508d5491ac794f56dedf57e2cf86a421bfdc"
+            "dfcaa50da45301aea6d64a80851c5e0bc48958deaf9d7f5e060538fb50e58ce2"
         );
         assert_eq!(review.inputs, [70_000, 40_000]);
         assert_eq!(review.outputs.len(), 1);
@@ -859,7 +859,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x0b\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x0c\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or

@@ -1,8 +1,8 @@
-//! The stored public part of the device's W375 key, and the MAC that ties it to the seed.
+//! The stored public part of the device's Bonsai key, and the MAC that ties it to the seed.
 
 use alloc::vec::Vec;
 
-use bonsai::v2::{
+use bonsai::{
     params::{LIVE_HEIGHT, N},
     KeyMode, SigningKey, PUBLIC_KEY_BYTES,
 };
@@ -11,8 +11,8 @@ use subtle::ConstantTimeEq;
 use crate::Secrets;
 
 /// Marks a stored record. The last byte is the format version.
-const HEADER: &[u8; 5] = b"ZHWK\x02";
-/// The top tree's leaves a regular W375 key builds.
+const HEADER: &[u8; 5] = b"ZHWK\x03";
+/// The top tree's leaves a regular key builds.
 const LEAVES: usize = 1 << LIVE_HEIGHT;
 const MAC_BYTES: usize = 32;
 /// The bytes of the values the phone needs at pairing: the public key then `s`.
@@ -29,11 +29,11 @@ pub enum RecordError {
     /// A record is stored, but its MAC isn't this seed's: it was changed, or it belongs to
     /// another seed.
     Mac,
-    /// The record passed its MAC but doesn't parse, or its leaves don't hash to its public key.
+    /// The record passed its MAC, but its leaves don't hash to its public key.
     Malformed,
 }
 
-/// The public part of the device's W375 key: its public key and the leaves of its top tree.
+/// The public part of the device's Bonsai key: its public key and the leaves of its top tree.
 /// The device stores it, MAC'd, so it never rebuilds the key to read its public key or sign.
 pub struct Record {
     public_key: [u8; PUBLIC_KEY_BYTES],
@@ -50,7 +50,7 @@ pub struct Rebuilt {
 }
 
 impl Record {
-    /// Builds the W375 key from `secrets`, about 6 s on a Keystone, and keeps its public part.
+    /// Builds the Bonsai key from `secrets`, about 6 s on a Keystone, and keeps its public part.
     fn build(secrets: &Secrets) -> (SigningKey, Self) {
         let mut device = secrets.device();
         let key = SigningKey::from_seed(
@@ -91,7 +91,7 @@ impl Record {
                 RecordError::Missing
             });
         }
-        let body = body.strip_prefix(HEADER).ok_or(RecordError::Malformed)?;
+        let body = body.strip_prefix(HEADER).ok_or(RecordError::Missing)?;
         let (public_key, leaves) = body.split_at(PUBLIC_KEY_BYTES);
         Ok(Self {
             public_key: public_key.try_into().expect("PUBLIC_KEY_BYTES bytes"),
@@ -163,7 +163,7 @@ fn mac(secrets: &Secrets, body: &[u8]) -> [u8; MAC_BYTES] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bonsai::v2::verify;
+    use bonsai::verify;
     use orchard::hardware_wallet::{TrapdoorSecret, BONSAI_V2};
 
     fn secrets(byte: u8) -> Secrets {
@@ -221,10 +221,9 @@ mod tests {
         // our own body.
         let mut swapped = their_stored.clone();
         swapped[RECORD_BYTES - MAC_BYTES..].copy_from_slice(&stored[RECORD_BYTES - MAC_BYTES..]);
-        // The older format, which kept a digest of the public key after it, under our MAC.
+        // The older format, which held another signer's key in the same layout, under our MAC.
         let (body, _) = stored.split_at(RECORD_BYTES - MAC_BYTES);
-        let (public_key, leaves) = body[HEADER.len()..].split_at(PUBLIC_KEY_BYTES);
-        let mut older = [b"ZHWK\x01", public_key, &[7; 32], leaves].concat();
+        let mut older = [b"ZHWK\x02", &body[HEADER.len()..]].concat();
         older.extend_from_slice(&mac(&ours, &older));
         let mut changed_leaf = stored.clone();
         changed_leaf[HEADER.len() + PUBLIC_KEY_BYTES] ^= 1;

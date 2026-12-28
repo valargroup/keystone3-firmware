@@ -141,13 +141,12 @@ zcash_keys = { git = "https://github.com/valargroup/librustzcash.git", rev = "a1
 zcash_primitives = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 zcash_protocol = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 zcash_transparent = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
-# The hardware wallet key switch's types and the device's key switch prover, at the commit
-# the Vizor key switch demo pins.
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "87ec9ac31e057c8f78cc543dded328af9e205172" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "87ec9ac31e057c8f78cc543dded328af9e205172" }
-zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "87ec9ac31e057c8f78cc543dded328af9e205172" }
-# Bonsai v2 (W375) on blake2 0.11.0-pre.4, since bip32 holds digest at 0.11.0-pre.9, with
-# the restore from stored top-tree leaves. v1 is unchanged from 0.4.0.
-zpq-blake2-160 = { git = "https://github.com/valargroup/bonsai.git", rev = "91a037193043fed52145f3a087211125748b22b6" }
+# The hardware wallet key switch's types and the device's key switch prover, at Common's
+# 8.0.0-alpha.9 release commit, whose code the Vizor key switch demo and its node pin too.
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "797ac95595adf0aac9353f146a2a7053f5f610c6" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "797ac95595adf0aac9353f146a2a7053f5f610c6" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "797ac95595adf0aac9353f146a2a7053f5f610c6" }
+# Bonsai Lite on blake2 0.10, since bip32 holds digest at 0.11.0-pre.9.
+zpq-blake2-144 = { git = "https://github.com/valargroup/bonsai.git", rev = "b6c0752b90f098530255659cfb41312d88bd67d4" }
 # The Bonsai and hardware wallet keys in the zcash-accounts export, until a release has them.
 ur-registry = { git = "https://github.com/valargroup/keystone-sdk-rust.git", rev = "5c070d1d342c85cd8730822b27edac00798672c9" }

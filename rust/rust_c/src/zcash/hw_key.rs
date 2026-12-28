@@ -1,4 +1,4 @@
-//! The hardware wallet key switch's W375 key. At unlock the device checks the key's stored
+//! The hardware wallet key switch's Bonsai key. At unlock the device checks the key's stored
 //! record against its seed and keeps the values it hands the phone at pairing. When the
 //! record is missing or fails its MAC the device builds a new one and stores it.
 //!
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn zcash_hw_key_open(
     }
 }
 
-/// Builds the W375 key of the account whose seed is `seed`, which takes seconds, and writes
+/// Builds the Bonsai key of the account whose seed is `seed`, which takes seconds, and writes
 /// the record to store to `record` and the public key then `s` to `pairing`. Returns 0, or -1
 /// when the seed or a buffer is unusable.
 #[no_mangle]
@@ -120,7 +120,7 @@ pub(super) fn handles(data: &[u8]) -> bool {
 /// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
 /// without the seed. Only account 0 has the key, and only once unlock opened its record.
 /// Requests come by QR only: over USB the device signs on a task with a smaller stack than
-/// the W375 signer needs. Refuses a review that the screen can't lay out in full, such as one
+/// the signer needs. Refuses a review that the screen can't lay out in full, such as one
 /// with a memo of 300 line feeds. The device signs only what passed this.
 pub(super) fn check(
     data: &[u8],
@@ -287,7 +287,7 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
     Ok(display)
 }
 
-/// Checks the request again with `seed` and answers it. Restores the W375 key from the
+/// Checks the request again with `seed` and answers it. Restores the Bonsai key from the
 /// stored record, or rebuilds it and stores the new record when the stored one fails. A key
 /// switch's proof takes about two minutes.
 pub(super) fn sign(
@@ -373,16 +373,16 @@ mod tests {
     /// Wallet 7's new external addresses 0 and 5, its new internal address 0 and its old
     /// external address 0, as the Vizor key switch demo's wallet derives them.
     const NEW_0: &str =
-        "5b06892b26edc96fe468f288f20bf17bcff8cc841a1b82caaf14a8d777220d87d2d35a220e672eb89ed032";
+        "a065940b0fbaa996b88329403af26c912590cac8a533a61bef66518e22bedf3a4cec6b0cdf902c9e176ea6";
     const NEW_5: &str =
-        "c2385c2af5eb124bef5f21d6c9c2cc07161dc5505b7c7b99106059ccd772463af4c599ca39ca11a5e2708f";
+        "41fc57e3a84704d3cc28b7775cc9b1a3600a60794fbcd4282cda109752d554658faf85fb5b60ebbe0d0c91";
     const NEW_CHANGE: &str =
-        "1f056d96d806c6fdd692e0525ccc3684262c0bad2b4a9fae7eb424d98b4904beb36401ffaea9385f9f6323";
+        "1114bc5f46853cdd8ae43874421806e718fd3ee00e4c28af133ef5f049e7c3b30961027e1c5a3a2594fb96";
     const OLD_0: &str =
         "f5520a1777474e15757f4a8cbb6b84bf926e24e8c12eda940a9cc69b99fc06cc84e87d0949cb12e2221019";
     /// Wallet 9's new external address 0.
     const THEIRS_0: &str =
-        "9a613731da9e79cb810a4e284e69e02dd99c74d040b73251348bf5aa239fc00e31871d31bf2b93a2360d8f";
+        "0b11a1c41ba1820372659b7d3d8035f65bbce3734a01948f4b305daf0f7fc64e1749e4beac3750960ed903";
 
     /// The unified address with these receivers.
     fn address(receivers: Vec<Receiver>) -> String {

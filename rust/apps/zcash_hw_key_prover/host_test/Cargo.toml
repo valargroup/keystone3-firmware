@@ -12,8 +12,8 @@ description = "Checks the device's key switch proof with the phone's verifier."
 [dependencies]
 app_zcash_hw_key_prover = { path = ".." }
 getrandom = "0.3"
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.7", features = ["recovery-circuit"] }
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.9", features = ["recovery-circuit"] }
 
 # The source `rust/Cargo.toml` takes orchard from.
 [patch.crates-io]
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "87ec9ac31e057c8f78cc543dded328af9e205172" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "797ac95595adf0aac9353f146a2a7053f5f610c6" }

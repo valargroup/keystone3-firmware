@@ -1,5 +1,5 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 11), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 12), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit and each spend of old Orchard notes, the full notes the device checks it
 //! against.
@@ -11,7 +11,7 @@ use alloc::{
     vec::Vec,
 };
 
-use bonsai::v2::PUBLIC_KEY_BYTES;
+use bonsai::PUBLIC_KEY_BYTES;
 use orchard::{
     hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_ORCHARD_INPUTS, KEY_SWITCH_OUTPUTS},
     note::{RandomSeed, Rho},
@@ -21,7 +21,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -394,24 +394,24 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x0b\x01");
+        assert_eq!(export, b"HWKS\x0c\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
         trailing.push(0);
         let mut version = export.clone();
-        version[4] = 10;
+        version[4] = 11;
         let empty_payment = encode(&Request::Payment {
             transaction: Vec::new(),
             notes: Vec::new(),
         });
         assert_eq!(
             Request::decode(&version).err().as_deref(),
-            Some("not a version 11 key switch payload")
+            Some("not a version 12 key switch payload")
         );
         for bad in [
             &trailing[..],
-            b"HWKS\x0b\x03",
+            b"HWKS\x0c\x03",
             &export[..5],
             &empty_payment[..],
         ] {
