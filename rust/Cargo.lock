@@ -525,7 +525,7 @@ dependencies = [
  "bitvec",
  "blake2b_simd",
  "hex",
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "keystore",
  "orchard",
  "pczt",
@@ -2698,9 +2698,9 @@ dependencies = [
 
 [[package]]
 name = "incrementalmerkletree"
-version = "0.9.2"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a3219af97e23b350fa88ac560a9820cf718c008aa0eeb12d31a0eaeb9465e23"
+checksum = "c3b0c166f7f34e02988f84a7bed22be9707b1569acc6aeb3afaf34152d0e0400"
 dependencies = [
  "either",
  "proptest",
@@ -2714,7 +2714,7 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9109f51a90d7533a645acef89934a07893e2516dd7d7c250459643c7150d10f"
 dependencies = [
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "proptest",
 ]
 
@@ -3438,7 +3438,7 @@ dependencies = [
  "halo2_poseidon",
  "halo2_proofs",
  "hex",
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "lazy_static",
  "memuse",
  "nonempty",
@@ -4459,7 +4459,7 @@ dependencies = [
  "groth16",
  "group 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "jubjub",
  "lazy_static",
  "memuse",
@@ -4783,7 +4783,7 @@ checksum = "211c5ae6ff1fda9efe2cd8b90737744b3b3989f98740319284946bf110b862ed"
 dependencies = [
  "bitflags 2.13.2",
  "either",
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "tracing",
 ]
 
@@ -4829,9 +4829,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sinsemilla"
-version = "0.2.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae8be47763e68830322a21f6f79ed3f69910f7613d190844f054425c5740615d"
+checksum = "72744738b764bb3bb7bb5dcf71b62d19c2de8a09f850a7388f6088f244037299"
 dependencies = [
  "group 0.14.0",
  "pasta_curves",
@@ -6419,7 +6419,7 @@ dependencies = [
  "equihash",
  "ff 0.14.0",
  "hex",
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "jubjub",
  "memuse",
  "nonempty",
@@ -6444,7 +6444,7 @@ source = "git+https://github.com/valargroup/librustzcash.git?rev=a134d69c2f1a63f
 dependencies = [
  "corez",
  "hex",
- "incrementalmerkletree 0.9.2",
+ "incrementalmerkletree 0.9.0",
  "incrementalmerkletree-testing",
  "proptest",
  "zcash_encoding",
