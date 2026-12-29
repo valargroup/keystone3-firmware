@@ -15,9 +15,10 @@ use ur_registry::traits::RegistryItem;
 use ur_registry::zcash::zcash_accounts::ZcashAccounts;
 
 /// Encodes the Zodl/Vizor connect QR. `bonsai_key`, when not null, is the hex of the
-/// account's stored Bonsai key, sent in a `ZBKR` key reply next to the device version.
-/// `hardware_wallet_key`, when not null, is the `hardware_wallet_key_len` bytes that the phone
-/// needs of the account's hardware wallet key: the public key, then the commitment secret.
+/// account's Bonsai connect key on Testnet when `testnet` is set and on Mainnet otherwise,
+/// sent in a `ZBKR` key reply next to the device version. `hardware_wallet_key`, when not
+/// null, is the `hardware_wallet_key_len` bytes that the phone needs of the account's hardware
+/// wallet key: the public key, then the commitment secret.
 #[no_mangle]
 pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     seed_fingerprint: PtrBytes,
@@ -27,6 +28,7 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     bonsai_key: PtrString,
     hardware_wallet_key: PtrBytes,
     hardware_wallet_key_len: u32,
+    testnet: bool,
 ) -> *mut UREncodeResult {
     if seed_fingerprint_len != 32 {
         return UREncodeResult::from(URError::UrEncodeError(format!(
@@ -58,7 +60,12 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
     let bonsai_key = if bonsai_key.is_null() {
         None
     } else {
-        match bonsai_connect_reply(seed_fingerprint, &recover_c_char(bonsai_key)) {
+        let network = if testnet {
+            Network::Test
+        } else {
+            Network::Main
+        };
+        match bonsai_connect_reply(seed_fingerprint, network, &recover_c_char(bonsai_key)) {
             Ok(reply) => Some(reply),
             Err(e) => return UREncodeResult::from(e).c_ptr(),
         }
@@ -87,12 +94,16 @@ pub unsafe extern "C" fn get_connect_zcash_wallet_ur(
 }
 
 /// The `ZBKR` key reply for `key_hex`, the public key of Bonsai receiver 0 of account 0 on
-/// Mainnet that the device stores for this seed.
-fn bonsai_connect_reply(seed_fingerprint: [u8; 32], key_hex: &str) -> Result<Vec<u8>, URError> {
+/// `network` for this seed.
+fn bonsai_connect_reply(
+    seed_fingerprint: [u8; 32],
+    network: Network,
+    key_hex: &str,
+) -> Result<Vec<u8>, URError> {
     match hex::decode(key_hex) {
         Ok(key) if key.len() == PUBLIC_KEY_BYTES => Ok(KeyReply {
             seed_fingerprint,
-            network: Network::Main,
+            network,
             account: 0,
             start: 0,
             public_keys: vec![key],
@@ -106,24 +117,26 @@ fn bonsai_connect_reply(seed_fingerprint: [u8; 32], key_hex: &str) -> Result<Vec
 mod tests {
     use super::*;
 
-    /// The reply names the seed, Mainnet, account 0 and receiver 0 with the stored key. A key
-    /// of the wrong length is refused.
+    /// The reply names the seed, the network, account 0 and receiver 0 with the key. A key of
+    /// the wrong length is refused.
     #[test]
     fn wraps_the_stored_key_in_a_key_reply() {
         let key = [7u8; PUBLIC_KEY_BYTES];
-        let reply =
-            KeyReply::decode(&bonsai_connect_reply([1; 32], &hex::encode(key)).unwrap()).unwrap();
-        assert_eq!(
-            (
-                reply.seed_fingerprint,
-                reply.network,
-                reply.account,
-                reply.start
-            ),
-            ([1; 32], Network::Main, 0, 0)
-        );
-        assert_eq!(reply.public_keys, vec![key.to_vec()]);
-        assert!(bonsai_connect_reply([1; 32], &hex::encode(&key[1..])).is_err());
+        for network in [Network::Main, Network::Test] {
+            let reply = bonsai_connect_reply([1; 32], network, &hex::encode(key)).unwrap();
+            let reply = KeyReply::decode(&reply).unwrap();
+            assert_eq!(
+                (
+                    reply.seed_fingerprint,
+                    reply.network,
+                    reply.account,
+                    reply.start
+                ),
+                ([1; 32], network, 0, 0)
+            );
+            assert_eq!(reply.public_keys, vec![key.to_vec()]);
+        }
+        assert!(bonsai_connect_reply([1; 32], Network::Main, &hex::encode(&key[1..])).is_err());
     }
 
     /// The QR carries every byte of the hardware wallet key that the C side passes.
@@ -148,6 +161,7 @@ mod tests {
                 core::ptr::null_mut(),
                 key.as_mut_ptr(),
                 key.len() as u32,
+                false,
             );
             recover_c_char((*result).data)
         };
