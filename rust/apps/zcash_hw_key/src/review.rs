@@ -97,7 +97,7 @@ pub struct Review {
     pub inputs: Vec<u64>,
     /// The same for the old Orchard notes that a key switch spends.
     pub orchard_inputs: Vec<u64>,
-    /// Each output with a value or a memo.
+    /// Each output with a value, a memo or an address that the user entered.
     pub outputs: Vec<ReviewedOutput>,
     /// What it spends that no output takes.
     pub fee: u64,
@@ -274,7 +274,7 @@ fn review(
                 return Err("a key switch and change can't carry a memo or an address".into());
             }
             let memo = shown_memo(memo)?;
-            if note.value().inner() == 0 && memo.is_none() {
+            if note.value().inner() == 0 && memo.is_none() && entered.is_empty() {
                 continue;
             }
             outputs.push(ReviewedOutput {
@@ -341,9 +341,10 @@ fn shown_address(recipient: &Address, entered: &str) -> Result<String, String> {
         return Ok(address.expect("one shielded receiver").encode(&NETWORK));
     }
     match unified::Address::decode(entered) {
-        Ok((NETWORK, _, address)) if address.items_as_parsed().contains(&receiver[0]) => {
-            Ok(entered.into())
+        Ok((network, ..)) if network != NETWORK => {
+            Err("the address that the user entered is on another network".into())
         }
+        Ok((.., address)) if address.items_as_parsed().contains(&receiver[0]) => Ok(entered.into()),
         _ => Err("an output doesn't pay the address that the user entered".into()),
     }
 }
@@ -692,18 +693,22 @@ mod tests {
             |notes: &Notes, output: usize| entered(NetworkType::Main, &notes.outputs[output].0);
         let (payment, key_switch) = (draft(2), draft(KEY_SWITCH_INPUTS));
         let other = "an output doesn't pay the address that the user entered";
+        let network = "the address that the user entered is on another network";
         let misplaced = "a key switch and change can't carry a memo or an address";
         let to = main(&payment, 0);
+        // Its last output has no value and no memo.
+        let padded = draft(5);
         for (notes, output, text, why) in [
             (&payment, 0, main(&payment, 1), other),
             (
                 &payment,
                 0,
                 entered(NetworkType::Test, &payment.outputs[0].0),
-                other,
+                network,
             ),
             (&payment, 0, to[..to.len() - 1].into(), other),
             (&payment, 0, format!("{to} "), other),
+            (&padded, 4, main(&padded, 2), other),
             (&payment, 1, main(&payment, 1), misplaced),
             (&key_switch, 0, main(&key_switch, 0), misplaced),
         ] {
