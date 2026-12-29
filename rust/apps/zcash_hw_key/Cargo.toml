@@ -7,10 +7,10 @@ description = "The Keystone side of the hardware wallet key switch: its Bonsai L
 [dependencies]
 # The key commitment, its trapdoor and the Bonsai key's derivation from `sk`, without the
 # prover. The circuit pins live in the workspace's [patch.crates-io].
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.9", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet"] }
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet"] }
 # Only for its feature, which `zcash_vendor` sets on `pasta_curves` too. Inlined field
 # arithmetic outgrows the device's instruction cache, and made unlocking 25 s slower.
-zakura-pasta-curves = { version = "=8.0.0-alpha.9", default-features = false, features = ["uninline-portable"] }
+zakura-pasta-curves = { version = "=8.0.0-alpha.10", default-features = false, features = ["uninline-portable"] }
 bonsai = { package = "zpq-blake2-144", version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 blake2b_simd = { workspace = true }
 hex = { workspace = true }
@@ -23,4 +23,4 @@ zip32 = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 # The tests' indexed addresses.
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.9", default-features = false, features = ["zip32-addresses"] }
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", default-features = false, features = ["zip32-addresses"] }

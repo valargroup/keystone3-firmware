@@ -393,16 +393,16 @@ mod tests {
     /// Wallet 7's new external addresses 0 and 5, its new internal address 0 and its old
     /// external address 0, as the Vizor key switch demo's wallet derives them.
     const NEW_0: &str =
-        "a065940b0fbaa996b88329403af26c912590cac8a533a61bef66518e22bedf3a4cec6b0cdf902c9e176ea6";
+        "1e19c14bc18f74497c1ec489375aed04b7ac59f7d9d51be1137c70ba27df8988f157dadbad67dc82992bb7";
     const NEW_5: &str =
-        "41fc57e3a84704d3cc28b7775cc9b1a3600a60794fbcd4282cda109752d554658faf85fb5b60ebbe0d0c91";
+        "226b8f213cb7723c1c7d92414b7682c65bb34302a958971fdd1122e8dae6a05770c70869b51d29dc4d8c8d";
     const NEW_CHANGE: &str =
-        "1114bc5f46853cdd8ae43874421806e718fd3ee00e4c28af133ef5f049e7c3b30961027e1c5a3a2594fb96";
+        "223281c0f3e54abec0b28903d336e3f8dd32a6e68416593a08bca5bed17c3ed264e50d40b503ee4eff2b29";
     const OLD_0: &str =
         "f5520a1777474e15757f4a8cbb6b84bf926e24e8c12eda940a9cc69b99fc06cc84e87d0949cb12e2221019";
     /// Wallet 9's new external address 0.
     const THEIRS_0: &str =
-        "0b11a1c41ba1820372659b7d3d8035f65bbce3734a01948f4b305daf0f7fc64e1749e4beac3750960ed903";
+        "4b3051e165f23453b07631e9c9a6b659da031c945e1e0eb2ec78733500bbf6a51e3a789e25cac92ce78f1d";
 
     /// The unified address with these receivers.
     fn address(receivers: Vec<Receiver>) -> String {

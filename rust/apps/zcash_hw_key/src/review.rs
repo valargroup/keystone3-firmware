@@ -8,8 +8,8 @@ use alloc::{format, string::String, vec, vec::Vec};
 use bonsai::{SigningKey, PUBLIC_KEY_BYTES};
 use orchard::{
     hardware_wallet::{
-        bonsai_viewing_key, KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor,
-        TrapdoorSecret, BONSAI_V2,
+        bonsai_viewing_key, payment_message, KeyCommitment, KeyCommitmentExtra,
+        KeyCommitmentTrapdoor, TrapdoorSecret, BONSAI_V2,
     },
     keys::{FullViewingKey, Scope, SpendingKey},
     note::Nullifier,
@@ -102,6 +102,8 @@ pub struct Review {
     /// What it spends that no output takes.
     pub fee: u64,
     sighash: [u8; 32],
+    /// How many inputs its JoinSplits have, the zero-value ones included.
+    input_count: u16,
 }
 
 /// An output of a payment.
@@ -155,8 +157,8 @@ pub struct Answer {
 
 /// Checks `request` again with the keys from `secrets` and the record in `stored`, and
 /// answers it: the keys for pairing, the authorization proof from `prove` for a key switch,
-/// or a signature over a payment's SigHash. The Bonsai key is restored from the record, or
-/// rebuilt when the record fails, for this answer only.
+/// or a payment's signature. The Bonsai key is restored from the record, or rebuilt when the
+/// record fails, for this answer only.
 ///
 /// `prove` makes orchard's key switch authorization proof for `sk`, `extra` and `r`, signing
 /// the SigHash, as `KeySwitchAuthKey::prove` does.
@@ -194,7 +196,11 @@ pub fn answer(
         }),
         Checked::Payment(review) => Ok(Response::Payment {
             public_key,
-            signature: sign(&key, &review.sighash)?,
+            // It may spend the notes of every input, since `check` rebuilt every JoinSplit.
+            signature: sign(
+                &key,
+                &payment_message(&review.sighash, &(0..review.input_count)),
+            )?,
         }),
     });
     Answer {
@@ -203,12 +209,12 @@ pub fn answer(
     }
 }
 
-/// Signs a payment's SigHash. Never inlined: in [`answer`]'s frame, the copies of the
+/// Signs a payment's message. Never inlined: in [`answer`]'s frame, the copies of the
 /// signature would take 27 KB of stack during [`check`] too, and the two together overflow
 /// the 44 KB stack the device signs on.
 #[inline(never)]
-fn sign(key: &SigningKey, sighash: &[u8; 32]) -> Result<Vec<u8>, String> {
-    match &key.sign(sighash, BONSAI_V2.context) {
+fn sign(key: &SigningKey, message: &[u8]) -> Result<Vec<u8>, String> {
+    match &key.sign(message, BONSAI_V2.context) {
         Ok(signature) => Ok(signature.to_vec()),
         Err(error) => Err(format!("Bonsai signing: {error}")),
     }
@@ -294,6 +300,8 @@ fn review(
         outputs,
         fee: transaction.fee,
         sighash: transaction.sighash(),
+        input_count: u16::try_from(nullifiers.len())
+            .expect("a request has at most 255 JoinSplits of 10 inputs"),
     };
     Ok((transaction, review))
 }
@@ -522,8 +530,8 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "02f5636df465bcceff67ec38ebf6cca30eb9a75873484b03922357a38b15bf44",
-                "d0f8dd1b9f502bd83277b7dee01a6e66b040d6d5aa391cc82b2c00c50a007097",
+                "2f05b0aff406b22e9befb0d80c41a0dc4777ef5828a3cc84821c9cd4cca976ca",
+                "c9a13292c202b287e7ec4ee973c8b3d09605d956497644a9949f7a650d24fdbf",
             ),
             (
                 5,
@@ -534,8 +542,8 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "992457bda7082f664b335815a3d5239d49ef2ea7a471313cdcaa95addf746cef",
-                "d3ac85c0b80ef9cb4f0e7e784565344c77492c687f27c287b0e0bf8222278c7c",
+                "bfbf3c5fce691dd2ad2d581785267576b1750a2d959d5b0ea6b178a0a3029770",
+                "c61f84bf295dc422432c2e238edf4eed1591ebc1797e47350b764140019e6229",
             ),
         ] {
             let request = payment_request(unsigned(&[draft(size)]).encode(), vec![draft(size)]);
@@ -590,11 +598,11 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "e94c6382c90dbe2328f0e20044fa80244e91f6507f1b56dfab5e624b10d3e60c"
+            "efe8da41437a3cb550d5540eb6734fb78ad1dde1f304ac0dd20dee91036565c2"
         );
         assert_eq!(
             hex::encode(review.sighash),
-            "e82475d0a3836e3b4d0ae28698a570917becd3a2e8ab7a8ac25b4768d5bba623"
+            "a63e8c9668887784ceca7204bcbb502fa7015ba234ba0eeb791d8ef8fd136670"
         );
 
         let hidden = payment_request(transaction, vec![draft(5)]);
@@ -648,24 +656,30 @@ mod tests {
         }
     }
 
-    /// The device signs the SigHash it computed with its stored key.
+    /// The device signs the SigHash it computed and the range of every JoinSplit's inputs, the
+    /// zero-value ones included, with its stored key.
     #[test]
     fn a_payment_is_signed() {
-        let transaction = unsigned(&[draft(2)]);
-        let sighash = transaction.sighash();
-        let request = payment_request(transaction.encode(), vec![draft(2)]);
+        let mut second = draft(5);
+        for (salt, input) in (31..).zip(&mut second.inputs) {
+            *input = note(&new_fvk(), input.value().inner(), salt);
+        }
+        let notes = vec![draft(2), second];
+        let transaction = unsigned(&notes);
+        let message = [&transaction.sighash()[..], &[0, 0, 7, 0]].concat();
+        let request = payment_request(transaction.encode(), notes);
         let (secrets, record, stored) = device();
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0c\x06");
+        assert_eq!(response[..6], *b"HWKS\x0d\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
         assert_eq!(len, 8_954u32.to_le_bytes());
         assert!(bonsai::verify(
             record.public_key(),
-            &sighash,
+            &message,
             BONSAI_V2.context,
             signature
         ));
@@ -682,7 +696,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0c\x02");
+        assert_eq!(response[..6], *b"HWKS\x0d\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -754,11 +768,11 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "88fa8c354a425b168be7b66ef49b5bf850f1eff8e2ebfa3eb2d3c9fd53725e81"
+            "4928638150078e7dc524688960fa4333f05e6684135d19b7b309d4362a15830b"
         );
         assert_eq!(
             hex::encode(review.sighash),
-            "b04171722e23f10f147abdcf5f2cb4619bb62ac28d1bc6fc80597aab540a0a44"
+            "57554bc303befa39c0ce95f4767fd2addd983bc557d261711486b260fc9380e5"
         );
     }
 
@@ -834,14 +848,14 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "739cd66a61d4ed7cb4e122315a073f9f6622552dfb800386f166010577665686"
+            "9c4b4501c51daeafd91cb523c6dfe22e76b041ba87fe423624a14490b708b917"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
         };
         assert_eq!(
             hex::encode(review.sighash),
-            "dfcaa50da45301aea6d64a80851c5e0bc48958deaf9d7f5e060538fb50e58ce2"
+            "0d427007b8b5e919996d5b4d154437e1e0cd84a618b38545696c32bb50c1fc86"
         );
         assert_eq!(review.inputs, [70_000, 40_000]);
         assert_eq!(review.outputs.len(), 1);
@@ -859,7 +873,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x0c\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x0d\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or

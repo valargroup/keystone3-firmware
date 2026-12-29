@@ -13,7 +13,7 @@
 //!
 //! A payment request carries each JoinSplit's full notes ([`wire`]). The device rebuilds the
 //! transaction from them, shows what it spends and where its value goes, and signs the
-//! SigHash it computed itself ([`review`]).
+//! SigHash it computed itself, with the range of inputs it checked ([`review`]).
 
 #![no_std]
 

@@ -4,7 +4,7 @@
 //! notes has an OrchardRecovery bundle too.
 //!
 //! No spec defines these bundles yet. The JoinSplit's follows the Ironwood bundle's shape. Their
-//! variants, flags and digests are Common's `bonsai_joinsplit` ones.
+//! variants, flags and digests are Common's `ironwood_joinsplit` ones.
 
 use alloc::{format, string::String, vec, vec::Vec};
 
@@ -24,11 +24,10 @@ use crate::wire::{joinsplit_size, Notes, OrchardNotes, Reader};
 
 /// NU9's consensus branch id, a placeholder that only test networks run.
 const CONSENSUS_BRANCH_ID: u32 = 0x3d9f_4c21;
-/// The JoinSplit bundle's v7 type and variant: an Ironwood (type 4) variant after the one that
-/// the spending key authorizes.
-const JOINSPLIT_BUNDLE: (u64, u64) = (4, 4);
+/// The JoinSplit bundle's v7 type and variant: an Ironwood (type 4) variant.
+const JOINSPLIT_BUNDLE: (u64, u64) = (4, 1);
 /// The OrchardRecovery bundle's v7 type and variant: an Orchard (type 3) variant.
-const ORCHARD_BUNDLE: (u64, u64) = (3, 4);
+const ORCHARD_BUNDLE: (u64, u64) = (3, 1);
 /// ZIP 248's fee bundle.
 const FEE_BUNDLE: (u64, u64) = (5, 0);
 /// The bundle's flags byte for a payment: bit 0 marks the hardware wallet statements.
