@@ -3,11 +3,15 @@
 use alloc::{format, string::String};
 
 use orchard::{hardware_wallet::DeviceSecrets, keys::SpendingKey};
+use zcash_protocol::consensus::NetworkType;
 use zeroize::Zeroizing;
 
 /// The ZIP 32 coin type of the key's account: Zcash Mainnet. The account is account 0, the
 /// one the device exports.
 pub const COIN_TYPE: u32 = 133;
+
+/// The network of the addresses that the device shows, which [`COIN_TYPE`] belongs to.
+pub(crate) const NETWORK: NetworkType = NetworkType::Main;
 
 /// The `PRF^expand_sk` domain of the key that MACs the stored [`Record`](crate::Record).
 /// Device-local, so no spec needs to assign it, but it must not collide with any other

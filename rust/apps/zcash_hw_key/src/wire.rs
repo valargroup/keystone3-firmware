@@ -1,5 +1,5 @@
 //! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 13), carried in a `zcash-pczt` UR. No PCZT format covers a
+//! switch demo (`HWKS`, version 14), carried in a `zcash-pczt` UR. No PCZT format covers a
 //! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
 //! JoinSplit and each spend of old Orchard notes, the full notes the device checks it
 //! against.
@@ -21,7 +21,7 @@ use orchard::{
 
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 13;
+const VERSION: u8 = 14;
 
 const EXPORT_REQUEST: u8 = 1;
 const EXPORT_RESPONSE: u8 = 2;
@@ -31,15 +31,15 @@ const PAYMENT_REQUEST: u8 = 5;
 const PAYMENT_RESPONSE: u8 = 6;
 
 /// A JoinSplit's notes: the full input notes, so the device can recompute their nullifiers,
-/// and each output's recipient, value, `rseed` and memo. Output `i` takes the nullifier of
-/// input `i` as its `rho`. Zero-value notes fill the slots that the JoinSplit's size leaves
-/// over.
+/// and each output's recipient, value, `rseed`, memo and the text of the address that the user
+/// entered for it, empty if none. Output `i` takes the nullifier of input `i` as its `rho`.
+/// Zero-value notes fill the slots that the JoinSplit's size leaves over.
 #[derive(Clone, Debug)]
 pub struct Notes {
     /// The notes it spends.
     pub inputs: Vec<Note>,
     /// The notes it makes, before their `rho` is set.
-    pub outputs: Vec<(Address, u64, [u8; 32], Memo)>,
+    pub outputs: Vec<(Address, u64, [u8; 32], Memo, String)>,
 }
 
 /// An output's memo as the note encryption takes it, padded with zeros (ZIP 302). Boxed to
@@ -262,13 +262,14 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| "invalid note".to_string())
     }
 
-    /// The next output's recipient, value, `rseed` and memo.
-    fn output(&mut self) -> Result<(Address, u64, [u8; 32], Memo), String> {
+    /// The next output's recipient, value, `rseed`, memo and entered address.
+    fn output(&mut self) -> Result<(Address, u64, [u8; 32], Memo, String), String> {
         Ok((
             self.address()?,
             u64::from_le_bytes(self.array()?),
             self.array()?,
             self.memo()?,
+            String::from_utf8(self.bytes()?.to_vec()).map_err(|_| "an address isn't text")?,
         ))
     }
 
@@ -368,7 +369,7 @@ pub(crate) mod tests {
             for note in &notes.inputs {
                 put_note(out, note);
             }
-            for (address, value, rseed, memo) in &notes.outputs {
+            for (address, value, rseed, memo, entered) in &notes.outputs {
                 out.extend_from_slice(&address.to_raw_address_bytes());
                 out.extend_from_slice(&value.to_le_bytes());
                 out.extend_from_slice(rseed);
@@ -377,6 +378,7 @@ pub(crate) mod tests {
                     .rposition(|&byte| byte != 0)
                     .map_or(0, |at| at + 1);
                 put_bytes(out, &memo[..len]);
+                put_bytes(out, entered.as_bytes());
             }
         }
     }
@@ -394,7 +396,7 @@ pub(crate) mod tests {
     #[test]
     fn decodes_only_whole_requests() {
         let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x0d\x01");
+        assert_eq!(export, b"HWKS\x0e\x01");
         assert!(matches!(Request::decode(&export), Ok(Request::Export)));
 
         let mut trailing = export.clone();
@@ -407,11 +409,11 @@ pub(crate) mod tests {
         });
         assert_eq!(
             Request::decode(&version).err().as_deref(),
-            Some("not a version 13 key switch payload")
+            Some("not a version 14 key switch payload")
         );
         for bad in [
             &trailing[..],
-            b"HWKS\x0d\x03",
+            b"HWKS\x0e\x03",
             &export[..5],
             &empty_payment[..],
         ] {

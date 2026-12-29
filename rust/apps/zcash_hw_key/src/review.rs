@@ -15,10 +15,10 @@ use orchard::{
     note::Nullifier,
     Address, Note,
 };
-use zcash_address::unified::{self, Encoding};
-use zcash_protocol::consensus::NetworkType;
+use zcash_address::unified::{self, Container, Encoding};
 
 use crate::{
+    secrets::NETWORK,
     signing_key,
     tx::{JoinSplit, OrchardSpend, Transaction, EMPTY_MEMO},
     wire::{Notes, OrchardNotes, Request, Response},
@@ -108,7 +108,7 @@ pub struct Review {
 
 /// An output of a payment.
 pub struct ReviewedOutput {
-    /// Its recipient, as a Mainnet unified address.
+    /// Its recipient, see [`shown_address`].
     pub address: String,
     /// Its value in zatoshis.
     pub value: u64,
@@ -224,8 +224,9 @@ fn sign(key: &SigningKey, message: &[u8]) -> Result<Vec<u8>, String> {
 /// each JoinSplit and each spend of Orchard notes against its notes and computes the SigHash.
 /// Refuses an input that isn't at the wallet's old addresses for a key switch or its new ones
 /// for a payment, a JoinSplit or spend that isn't the one its notes make, a note spent twice,
-/// a memo that [`shown_memo`] refuses, any memo in a key switch or on change, a transaction
-/// that adds value to the pools and a fee that isn't what they release.
+/// a memo that [`shown_memo`] refuses, an entered address that [`shown_address`] refuses, either
+/// of them in a key switch or on change, a transaction that adds value to the pools and a fee
+/// that isn't what they release.
 fn review(
     keys: &Keys,
     transaction: &[u8],
@@ -267,17 +268,17 @@ fn review(
             nullifiers.push(nullifier);
         }
         inputs.extend(values(&notes.inputs));
-        for ((note, scope), (.., memo)) in made.iter().zip(&notes.outputs) {
+        for ((note, scope), (.., memo, entered)) in made.iter().zip(&notes.outputs) {
             let change = *scope == Some(Scope::Internal);
-            if (key_switch || change) && **memo != EMPTY_MEMO {
-                return Err("a key switch and change can't carry a memo".into());
+            if (key_switch || change) && (**memo != EMPTY_MEMO || !entered.is_empty()) {
+                return Err("a key switch and change can't carry a memo or an address".into());
             }
             let memo = shown_memo(memo)?;
             if note.value().inner() == 0 && memo.is_none() {
                 continue;
             }
             outputs.push(ReviewedOutput {
-                address: address(&note.recipient()),
+                address: shown_address(&note.recipient(), entered)?,
                 value: note.value().inner(),
                 change,
                 mine: *scope == Some(Scope::External),
@@ -329,16 +330,22 @@ fn values(notes: &[Note]) -> impl Iterator<Item = u64> + '_ {
     values.filter(|value| *value != 0)
 }
 
-/// A recipient as a Mainnet unified address with its one shielded receiver.
-fn address(address: &Address) -> String {
-    unified::Address::try_from_items(
-        unified::Revision::R0,
-        vec![unified::Uitem::Data(unified::Receiver::Orchard(
-            address.to_raw_address_bytes(),
-        ))],
-    )
-    .expect("one shielded receiver")
-    .encode(&NetworkType::Main)
+/// What the screen shows for `recipient`: the address that the user `entered`, so that they can
+/// compare the two, or a unified address with only this receiver if that's empty. Refuses one
+/// that isn't a unified address on [`NETWORK`] with this receiver.
+fn shown_address(recipient: &Address, entered: &str) -> Result<String, String> {
+    let receiver = unified::Receiver::Orchard(recipient.to_raw_address_bytes());
+    let receiver = vec![unified::Uitem::Data(receiver)];
+    if entered.is_empty() {
+        let address = unified::Address::try_from_items(unified::Revision::R0, receiver);
+        return Ok(address.expect("one shielded receiver").encode(&NETWORK));
+    }
+    match unified::Address::decode(entered) {
+        Ok((NETWORK, _, address)) if address.items_as_parsed().contains(&receiver[0]) => {
+            Ok(entered.into())
+        }
+        _ => Err("an output doesn't pay the address that the user entered".into()),
+    }
 }
 
 #[cfg(test)]
@@ -359,6 +366,7 @@ mod tests {
         Note, NoteVersion,
     };
     use std::sync::OnceLock;
+    use zcash_protocol::consensus::NetworkType;
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
     fn fvk(byte: u8) -> FullViewingKey {
@@ -423,6 +431,16 @@ mod tests {
         memo
     }
 
+    /// The unified address on `network` with `recipient` and a transparent receiver.
+    fn entered(network: NetworkType, recipient: &Address) -> String {
+        let shielded = unified::Receiver::Orchard(recipient.to_raw_address_bytes());
+        let receivers = [shielded, unified::Receiver::P2pkh([5; 20])];
+        let receivers = receivers.map(unified::Uitem::Data).to_vec();
+        unified::Address::try_from_items(unified::Revision::R0, receivers)
+            .unwrap()
+            .encode(&network)
+    }
+
     /// The notes of a JoinSplit from wallet 7 that takes `size` notes, for a fee of 0.0001
     /// ZEC. Of two it pays wallet 9 and keeps the rest as change, and of five it has
     /// zero-value notes in the slots it doesn't use. Of ten it's a key switch to change.
@@ -458,7 +476,9 @@ mod tests {
                 .collect(),
             outputs: (3..)
                 .zip(outputs)
-                .map(|(salt, (address, value))| (address, value, [salt; 32], memo(b"\xf6")))
+                .map(|(salt, (address, value))| {
+                    (address, value, [salt; 32], memo(b"\xf6"), String::new())
+                })
                 .collect(),
         }
     }
@@ -530,7 +550,7 @@ mod tests {
                 2,
                 &[70_000, 40_000][..],
                 &[(50_000, false, false), (50_000, true, false)][..],
-                "2f05b0aff406b22e9befb0d80c41a0dc4777ef5828a3cc84821c9cd4cca976ca",
+                "21580fd4e10cee8bbc1c4e488bd43a9a54fe4a9db2da3099110bd2a9f99d7b33",
                 "c9a13292c202b287e7ec4ee973c8b3d09605d956497644a9949f7a650d24fdbf",
             ),
             (
@@ -542,7 +562,7 @@ mod tests {
                     (20_000, false, true),
                     (20_000, true, false),
                 ],
-                "bfbf3c5fce691dd2ad2d581785267576b1750a2d959d5b0ea6b178a0a3029770",
+                "6360e8b2582ee94c05b866e60a325455f9595b830767ed1e4ef132294fb1c696",
                 "c61f84bf295dc422432c2e238edf4eed1591ebc1797e47350b764140019e6229",
             ),
         ] {
@@ -566,10 +586,13 @@ mod tests {
     }
 
     /// A payment's memos are encrypted into its outputs and shown next to them, one on an
-    /// output without value too. The transaction can't carry another memo than the request.
+    /// output without value too. The transaction can't carry another memo than the request. An
+    /// address that the user entered is shown as it is.
     #[test]
-    fn a_payment_shows_its_memos() {
+    fn a_payment_shows_its_memos_and_entered_address() {
         let mut notes = draft(5);
+        let to = entered(NetworkType::Main, &notes.outputs[0].0);
+        notes.outputs[0].4 = to.clone();
         notes.outputs[0].3 = memo(b"Invoice 42\nThanks, Bob!");
         notes.outputs[2].3 = memo(&[b'~'; 512]);
         notes.outputs[4].3 = memo(b"No value, only a memo");
@@ -594,11 +617,15 @@ mod tests {
                 (0, Some("No value, only a memo")),
             ]
         );
+        let (first, second) = (&review.outputs[0].address, &review.outputs[1].address);
+        assert_eq!(*first, to);
+        // The same recipient without an entered address.
+        assert!(second.starts_with("u1") && second != first);
         // The Vizor key switch demo's wallet encodes the same payment to these bytes and
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "efe8da41437a3cb550d5540eb6734fb78ad1dde1f304ac0dd20dee91036565c2"
+            "1c353ca7788baaa342a0234bc4f324dd70ecdb6e0760abfb852b5371779b7d99"
         );
         assert_eq!(
             hex::encode(review.sighash),
@@ -627,7 +654,7 @@ mod tests {
             }
         };
         let unshown = "an output has a memo that the screen can't show";
-        let misplaced = "a key switch and change can't carry a memo";
+        let misplaced = "a key switch and change can't carry a memo or an address";
         let mut cases = vec![
             (with_memo(2, 1, b"change"), misplaced),
             (with_memo(5, 3, b""), misplaced),
@@ -656,6 +683,42 @@ mod tests {
         }
     }
 
+    /// The device signs nothing for an entered address that isn't a Mainnet unified address with
+    /// the receiver that the output pays, or for one in a key switch or on change.
+    #[test]
+    fn refuses_addresses_it_does_not_pay() {
+        let (secrets, _, stored) = device();
+        let main =
+            |notes: &Notes, output: usize| entered(NetworkType::Main, &notes.outputs[output].0);
+        let (payment, key_switch) = (draft(2), draft(KEY_SWITCH_INPUTS));
+        let other = "an output doesn't pay the address that the user entered";
+        let misplaced = "a key switch and change can't carry a memo or an address";
+        let to = main(&payment, 0);
+        for (notes, output, text, why) in [
+            (&payment, 0, main(&payment, 1), other),
+            (
+                &payment,
+                0,
+                entered(NetworkType::Test, &payment.outputs[0].0),
+                other,
+            ),
+            (&payment, 0, to[..to.len() - 1].into(), other),
+            (&payment, 0, format!("{to} "), other),
+            (&payment, 1, main(&payment, 1), misplaced),
+            (&key_switch, 0, main(&key_switch, 0), misplaced),
+        ] {
+            let mut notes = notes.clone();
+            notes.outputs[output].4 = text;
+            let request = if notes.inputs.len() == KEY_SWITCH_INPUTS {
+                key_switch_request(&notes, 0)
+            } else {
+                payment_request(unsigned(&[notes.clone()]).encode(), vec![notes])
+            };
+            let answered = answer(secrets, stored, &request, no_prover);
+            assert_eq!(answered.response.err().as_deref(), Some(why));
+        }
+    }
+
     /// The device signs the SigHash it computed and the range of every JoinSplit's inputs, the
     /// zero-value ones included, with its stored key.
     #[test]
@@ -672,7 +735,7 @@ mod tests {
         let answer = answer(secrets, stored, &request, no_prover);
         assert!(answer.rebuilt.is_none());
         let response = answer.response.unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0d\x06");
+        assert_eq!(response[..6], *b"HWKS\x0e\x06");
         let (public_key, rest) = response[6..].split_at(PUBLIC_KEY_BYTES);
         assert_eq!(public_key, record.public_key());
         let (len, signature) = rest.split_at(4);
@@ -696,7 +759,7 @@ mod tests {
         let response = answer(secrets, stored, &request, no_prover)
             .response
             .unwrap();
-        assert_eq!(response[..6], *b"HWKS\x0d\x02");
+        assert_eq!(response[..6], *b"HWKS\x0e\x02");
         assert_eq!(response[6..102], fvk(7).to_bytes());
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         assert_eq!(response[102..], [secret, public_key].concat());
@@ -768,7 +831,7 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "4928638150078e7dc524688960fa4333f05e6684135d19b7b309d4362a15830b"
+            "9dc91dd3021df8bfed979bffaa5a85132b36c7df507da53b6fe531e5fcb5bd67"
         );
         assert_eq!(
             hex::encode(review.sighash),
@@ -848,7 +911,7 @@ mod tests {
         // computes this SigHash.
         assert_eq!(
             digest(&request),
-            "9c4b4501c51daeafd91cb523c6dfe22e76b041ba87fe423624a14490b708b917"
+            "112f10b605bd39eb7f43e06e4a43bd38bf0d838e269e68d98377dff01902c1f2"
         );
         let Ok(Checked::KeySwitch { review, extra }) = check(&unlocked(), &request) else {
             panic!("not a key switch");
@@ -873,7 +936,7 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, review.sighash)));
         let response = answered.response.unwrap();
-        assert_eq!(response, b"HWKS\x0d\x04\x03\0\0\0\xaa\xaa\xaa");
+        assert_eq!(response, b"HWKS\x0e\x04\x03\0\0\0\xaa\xaa\xaa");
     }
 
     /// The device proves nothing for a key switch with another C, such as an earlier one's, or

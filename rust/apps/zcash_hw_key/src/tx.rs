@@ -117,7 +117,7 @@ impl JoinSplit {
         let outputs: Vec<_> = notes
             .outputs
             .iter()
-            .map(|(address, value, rseed, _)| (*address, NoteValue::from_raw(*value), *rseed))
+            .map(|(address, value, rseed, ..)| (*address, NoteValue::from_raw(*value), *rseed))
             .collect();
         let outputs = outputs
             .try_into()
@@ -137,7 +137,7 @@ impl JoinSplit {
             outputs: made
                 .iter()
                 .zip(&notes.outputs)
-                .map(|((note, scope), (.., memo))| {
+                .map(|((note, scope), (.., memo, _))| {
                     Output::encrypt(&new.to_ovk(scope.unwrap_or(Scope::External)), note, memo)
                 })
                 .collect::<Result<_, _>>()?,
