@@ -26,4 +26,4 @@ mod tx;
 pub mod wire;
 
 pub use record::{signing_key, Rebuilt, Record, RecordError, PAIRING_BYTES, RECORD_BYTES};
-pub use secrets::{Secrets, COIN_TYPE};
+pub use secrets::Secrets;

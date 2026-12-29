@@ -165,9 +165,10 @@ mod tests {
     use super::*;
     use bonsai::verify;
     use orchard::hardware_wallet::{TrapdoorSecret, BONSAI_V2};
+    use zcash_protocol::consensus::NetworkType;
 
     fn secrets(byte: u8) -> Secrets {
-        Secrets::from_seed(&[byte; 64]).unwrap()
+        Secrets::from_seed(&[byte; 64], NetworkType::Main).unwrap()
     }
 
     /// A stored record opens to the key the seed builds, and its restored key signs what that

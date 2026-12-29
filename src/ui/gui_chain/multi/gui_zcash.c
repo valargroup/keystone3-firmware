@@ -99,6 +99,10 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
 
     lv_obj_t* last_view = NULL;
 
+    if (data->testnet) {
+        last_view = CreateTransactionItemView(container, _("wallet_profile_network_title"), _("wallet_profile_network_test"), last_view);
+    }
+
     if (data->hw_key_notice != NULL) {
         last_view = CreateTransactionItemView(container, _("Hardware wallet key"), data->hw_key_notice, last_view);
         if (data->ironwood == NULL) {
@@ -112,9 +116,6 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
     if (data->bonsai_keys != NULL) {
         CreateTransactionItemView(container, _("Bonsai keys"), data->bonsai_keys, last_view);
         return;
-    }
-    if (data->testnet) {
-        last_view = CreateTransactionItemView(container, _("wallet_profile_network_title"), _("wallet_profile_network_test"), last_view);
     }
 
     if (data->has_sapling) {

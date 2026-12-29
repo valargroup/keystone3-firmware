@@ -406,7 +406,8 @@ UREncodeResult *GuiGetZecData(void)
     snprintf(firmwareVersion, sizeof(firmwareVersion), "%d.%d.%d",
              SOFTWARE_VERSION_MAJOR, SOFTWARE_VERSION_MINOR, SOFTWARE_VERSION_BUILD);
 #ifdef FEATURE_ZCASH_HW_KEY
-    const uint8_t *hardwareWalletKey = g_zcashTestnet ? NULL : GetCurrentAccountZcashHwKeyPairing();
+    const uint8_t *hardwareWalletKey = g_zcashTestnet ? GetCurrentZcashTestnetHwKeyPairing()
+                                       : GetCurrentAccountZcashHwKeyPairing();
     uint32_t hardwareWalletKeyLen = ZCASH_HW_KEY_PAIRING_LEN;
 #else
     const uint8_t *hardwareWalletKey = NULL;

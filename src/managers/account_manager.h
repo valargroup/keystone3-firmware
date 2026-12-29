@@ -117,6 +117,9 @@ int32_t SetupZcashSFP(uint8_t accountIndex, const char* password);
 int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
                         const uint8_t *prederivedCacheKey);
 const char *GetZcashTestnetBonsaiKey(uint8_t accountIndex);
+#ifdef FEATURE_ZCASH_HW_KEY
+const uint8_t *GetCurrentZcashTestnetHwKeyPairing(void);
+#endif
 int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password);
 int32_t GetZcashTestnetUFVK(uint8_t accountIndex, char* outUFVK);
 #endif

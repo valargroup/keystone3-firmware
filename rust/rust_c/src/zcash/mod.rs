@@ -168,9 +168,14 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
     if hw_key::handles(&data) {
-        return match hw_key::check(&data, &ufvk_text, account_index, over_usb) {
+        // A request doesn't name its network, so while Testnet is on it's for that account.
+        let (network, ufvk) = match ufvks.testnet {
+            Some(ufvk) => (Network::TestNetwork, ufvk),
+            None => (Network::MainNetwork, ufvks.mainnet),
+        };
+        return match hw_key::check(&data, ufvk, account_index, over_usb, network) {
             Ok(_) => {
-                *checked_pczt = ZcashCheckedPczt::new(data).c_ptr();
+                *checked_pczt = ZcashCheckedPczt::new(data).with_network(network).c_ptr();
                 TransactionCheckResult::new().c_ptr()
             }
             Err(e) => TransactionCheckResult::from(e).c_ptr(),
@@ -268,8 +273,11 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
     if hw_key::handles(bytes) {
-        return match hw_key::display(bytes, &ufvk_text) {
-            Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
+        return match hw_key::display(bytes, ufvk_text, network) {
+            Ok(mut display) => {
+                display.testnet = checked.testnet;
+                TransactionParseResult::success(display.c_ptr()).c_ptr()
+            }
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };
     }
@@ -941,7 +949,13 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                 let signed = 'sign: {
                     #[cfg(feature = "zcash-hw-key")]
                     if hw_key::handles(pczt_bytes) {
-                        break 'sign hw_key::sign(pczt_bytes, account_index, seed, over_usb);
+                        break 'sign hw_key::sign(
+                            pczt_bytes,
+                            account_index,
+                            seed,
+                            over_usb,
+                            checked.network(),
+                        );
                     }
                     if bonsai::handles(pczt_bytes) {
                         break 'sign bonsai::sign(

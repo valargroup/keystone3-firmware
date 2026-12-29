@@ -16,9 +16,9 @@ use orchard::{
     Address, Note,
 };
 use zcash_address::unified::{self, Container, Encoding};
+use zcash_protocol::consensus::NetworkType;
 
 use crate::{
-    secrets::NETWORK,
     signing_key,
     tx::{JoinSplit, OrchardSpend, Transaction, EMPTY_MEMO},
     wire::{Notes, OrchardNotes, Request, Response},
@@ -35,30 +35,40 @@ pub struct Keys {
     new: FullViewingKey,
     /// The secret `s` that each key switch's trapdoor `r` comes from.
     secret: TrapdoorSecret,
+    /// The account's network, which the addresses that the user entered must be on.
+    network: NetworkType,
 }
 
 impl Keys {
     /// From what the device keeps from unlock: the account's Orchard viewing key, as its
-    /// UFVK holds it, and the pairing values, the public key then `s`.
-    pub fn new(fvk: &[u8; 96], pairing: &[u8; PAIRING_BYTES]) -> Option<Self> {
+    /// UFVK on `network` holds it, and the pairing values, the public key then `s`.
+    pub fn new(
+        fvk: &[u8; 96],
+        pairing: &[u8; PAIRING_BYTES],
+        network: NetworkType,
+    ) -> Option<Self> {
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         Self::derive(
             FullViewingKey::from_bytes(fvk)?,
             public_key.try_into().ok()?,
             TrapdoorSecret::from_bytes(secret.try_into().ok()?),
+            network,
         )
     }
 
-    /// From the account's Orchard viewing key, the device's Bonsai public key and `s`.
+    /// From the account's Orchard viewing key, the device's Bonsai public key, `s` and the
+    /// account's network.
     fn derive(
         old: FullViewingKey,
         public_key: &[u8; PUBLIC_KEY_BYTES],
         secret: TrapdoorSecret,
+        network: NetworkType,
     ) -> Option<Self> {
         Some(Self {
             new: bonsai_viewing_key(&old, public_key)?,
             old,
             secret,
+            network,
         })
     }
 
@@ -177,7 +187,7 @@ pub fn answer(
     let public_key = key.public_key();
     let old = FullViewingKey::from(secrets.spending_key());
     let secret = secrets.device().trapdoor_secret.clone();
-    let checked = Keys::derive(old.clone(), &public_key, secret.clone())
+    let checked = Keys::derive(old.clone(), &public_key, secret.clone(), secrets.network())
         .ok_or_else(|| "the wallet has no viewing key for its Bonsai key".into())
         .and_then(|keys| check(&keys, request));
     let response = checked.and_then(|checked| match checked {
@@ -278,7 +288,7 @@ fn review(
                 continue;
             }
             outputs.push(ReviewedOutput {
-                address: shown_address(&note.recipient(), entered)?,
+                address: shown_address(&note.recipient(), entered, keys.network)?,
                 value: note.value().inner(),
                 change,
                 mine: *scope == Some(Scope::External),
@@ -332,16 +342,20 @@ fn values(notes: &[Note]) -> impl Iterator<Item = u64> + '_ {
 
 /// What the screen shows for `recipient`: the address that the user `entered`, so that they can
 /// compare the two, or a unified address with only this receiver if that's empty. Refuses one
-/// that expires, or that isn't a unified address on [`NETWORK`] with this receiver.
-fn shown_address(recipient: &Address, entered: &str) -> Result<String, String> {
+/// that expires, or that isn't a unified address on `network` with this receiver.
+fn shown_address(
+    recipient: &Address,
+    entered: &str,
+    network: NetworkType,
+) -> Result<String, String> {
     let receiver = unified::Receiver::Orchard(recipient.to_raw_address_bytes());
     let receiver = vec![unified::Uitem::Data(receiver)];
     if entered.is_empty() {
         let address = unified::Address::try_from_items(unified::Revision::R0, receiver);
-        return Ok(address.expect("one shielded receiver").encode(&NETWORK));
+        return Ok(address.expect("one shielded receiver").encode(&network));
     }
     match unified::Address::decode(entered) {
-        Ok((network, ..)) if network != NETWORK => {
+        Ok((entered_on, ..)) if entered_on != network => {
             Err("the address that the user entered is on another network".into())
         }
         // ZIP 316: such an item changes when the address may be paid, and this can't check it.
@@ -374,18 +388,21 @@ mod tests {
         Note, NoteVersion,
     };
     use std::sync::OnceLock;
-    use zcash_protocol::consensus::NetworkType;
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
     fn fvk(byte: u8) -> FullViewingKey {
-        FullViewingKey::from(Secrets::from_seed(&[byte; 32]).unwrap().spending_key())
+        FullViewingKey::from(
+            Secrets::from_seed(&[byte; 32], NetworkType::Main)
+                .unwrap()
+                .spending_key(),
+        )
     }
 
     /// Wallet 7's secrets, its key's record and the stored bytes, built once.
     fn device() -> &'static (Secrets, Record, Vec<u8>) {
         static DEVICE: OnceLock<(Secrets, Record, Vec<u8>)> = OnceLock::new();
         DEVICE.get_or_init(|| {
-            let secrets = Secrets::from_seed(&[7; 32]).unwrap();
+            let secrets = Secrets::from_seed(&[7; 32], NetworkType::Main).unwrap();
             let (record, stored) = Record::create(&secrets);
             (secrets, record, stored)
         })
@@ -540,7 +557,12 @@ mod tests {
     /// The keys the device keeps from unlock for wallet 7.
     fn unlocked() -> Keys {
         let (secrets, record, _) = device();
-        Keys::new(&fvk(7).to_bytes(), &record.pairing(secrets)).unwrap()
+        Keys::new(
+            &fvk(7).to_bytes(),
+            &record.pairing(secrets),
+            NetworkType::Main,
+        )
+        .unwrap()
     }
 
     /// A prover for answers that make no proof.
@@ -742,6 +764,20 @@ mod tests {
             let answered = answer(secrets, stored, &request, no_prover);
             assert_eq!(answered.response.err().as_deref(), Some(why));
         }
+    }
+
+    /// A Testnet account takes and shows only Testnet addresses.
+    #[test]
+    fn a_testnet_account_takes_testnet_addresses() {
+        let to = fvk(9).address_at(0u32, Scope::External);
+        let test = entered(NetworkType::Test, &to);
+        let shown = |text: &str| shown_address(&to, text, NetworkType::Test);
+        assert_eq!(shown(&test).as_ref(), Ok(&test));
+        assert!(shown("").unwrap().starts_with("utest1"));
+        assert_eq!(
+            shown(&entered(NetworkType::Main, &to)).unwrap_err(),
+            "the address that the user entered is on another network"
+        );
     }
 
     /// The device signs the SigHash it computed and the range of every JoinSplit's inputs, the

@@ -1472,7 +1472,7 @@ int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password)
         // 1: nothing stored, 2: failed MAC, 3: passed its MAC but malformed.
         printf("zcash hw key record unusable (%d), rebuilding\r\n", (int)opened);
         GuiApiEmitSignal(SIG_START_GENERATE_XPUB, NULL, 0);
-        ret = zcash_hw_key_build(seed, seedLen, record, ZCASH_HW_KEY_RECORD_LEN,
+        ret = zcash_hw_key_build(seed, seedLen, false, record, ZCASH_HW_KEY_RECORD_LEN,
                                  g_zcashHwKeyPairing, sizeof(g_zcashHwKeyPairing)) == 0 ?
               WriteZcashHwKeyRecord(accountIndex, record) : ERR_GENERAL_FAIL;
         GuiApiEmitSignal(SIG_END_GENERATE_XPUB, NULL, 0);
@@ -1484,6 +1484,20 @@ int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password)
         CLEAR_ARRAY(g_zcashHwKeyPairing);
     }
     return ret;
+}
+
+/// Builds account 0's Testnet hardware wallet key from `seed` and writes its pairing values, the
+/// public key then the trapdoor secret, to `pairing`. Stores nothing.
+int32_t BuildZcashTestnetHwKeyPairing(uint8_t *seed, uint32_t seedLen, uint8_t pairing[ZCASH_HW_KEY_PAIRING_LEN])
+{
+    uint8_t *record = EXT_MALLOC(ZCASH_HW_KEY_RECORD_LEN);
+    if (record == NULL) {
+        return ERR_GENERAL_FAIL;
+    }
+    int32_t built = zcash_hw_key_build(seed, seedLen, true, record, ZCASH_HW_KEY_RECORD_LEN,
+                                       pairing, ZCASH_HW_KEY_PAIRING_LEN);
+    EXT_FREE(record);
+    return built == 0 ? SUCCESS_CODE : ERR_GENERAL_FAIL;
 }
 
 /// Reads the current account's stored hardware wallet key record into `record`, for signing.

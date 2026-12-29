@@ -47,6 +47,11 @@ static char g_zcashTestnetUFVK[3][ZCASH_UFVK_BUFFER_SIZE] = {0};
 #define ZCASH_BONSAI_KEY_BUFFER_SIZE 81
 // Each wallet's Testnet Bonsai connect key, derived with its Testnet UFVK.
 static char g_zcashTestnetBonsaiKey[3][ZCASH_BONSAI_KEY_BUFFER_SIZE] = {0};
+#ifdef FEATURE_ZCASH_HW_KEY
+// The pairing values of each wallet's Testnet hardware wallet key, set when the flag is.
+static uint8_t g_zcashTestnetHwKeyPairing[3][ZCASH_HW_KEY_PAIRING_LEN] = {0};
+static bool g_zcashTestnetHwKeyPairingValid[3] = {0};
+#endif
 static void ClearZcashTestnetUFVK(uint8_t accountIndex);
 #endif
 static void ClearZcashUFVK();
@@ -917,6 +922,10 @@ static void ClearZcashTestnetUFVK(uint8_t accountIndex)
     memset_s(g_zcashTestnetSfp[accountIndex], ZCASH_SFP_LEN, 0, ZCASH_SFP_LEN);
     memset_s(g_zcashTestnetUFVK[accountIndex], ZCASH_UFVK_BUFFER_SIZE, '\0', ZCASH_UFVK_BUFFER_SIZE);
     memset_s(g_zcashTestnetBonsaiKey[accountIndex], ZCASH_BONSAI_KEY_BUFFER_SIZE, '\0', ZCASH_BONSAI_KEY_BUFFER_SIZE);
+#ifdef FEATURE_ZCASH_HW_KEY
+    CLEAR_ARRAY(g_zcashTestnetHwKeyPairing[accountIndex]);
+    g_zcashTestnetHwKeyPairingValid[accountIndex] = false;
+#endif
 }
 #endif
 
@@ -1024,6 +1033,12 @@ int32_t SetupZcashTestnetUFVK(uint8_t accountIndex, const char* password)
                 free_simple_response_c_char(keyResponse);
             }
         }
+#ifdef FEATURE_ZCASH_HW_KEY
+        // Without the key the device only refuses key switch requests, as on Mainnet.
+        g_zcashTestnetHwKeyPairingValid[accountIndex] = !GetIsTempAccount() &&
+                BuildZcashTestnetHwKeyPairing(seed, GetCurrentAccountSeedLen(),
+                        g_zcashTestnetHwKeyPairing[accountIndex]) == SUCCESS_CODE;
+#endif
     } while (0);
 
     if (response != NULL) {
@@ -1175,5 +1190,20 @@ const char *GetZcashTestnetBonsaiKey(uint8_t accountIndex)
     }
     return g_zcashTestnetBonsaiKey[accountIndex];
 }
+
+#ifdef FEATURE_ZCASH_HW_KEY
+/// The public key then the trapdoor secret of the current account's Testnet hardware wallet key,
+/// or NULL when Testnet is off, the seed changed, or the wallet has none.
+const uint8_t *GetCurrentZcashTestnetHwKeyPairing(void)
+{
+    uint8_t accountIndex = GetCurrentAccountIndex();
+    if (accountIndex > 2 || !g_zcashTestnetHwKeyPairingValid[accountIndex]
+            || g_zcashUFVKcache.accountIndex != accountIndex
+            || memcmp(g_zcashTestnetSfp[accountIndex], g_zcashUFVKcache.seedFingerprint, ZCASH_SFP_LEN) != 0) {
+        return NULL;
+    }
+    return g_zcashTestnetHwKeyPairing[accountIndex];
+}
+#endif
 #endif
 #endif
