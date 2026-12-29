@@ -332,7 +332,7 @@ fn values(notes: &[Note]) -> impl Iterator<Item = u64> + '_ {
 
 /// What the screen shows for `recipient`: the address that the user `entered`, so that they can
 /// compare the two, or a unified address with only this receiver if that's empty. Refuses one
-/// that isn't a unified address on [`NETWORK`] with this receiver.
+/// that expires, or that isn't a unified address on [`NETWORK`] with this receiver.
 fn shown_address(recipient: &Address, entered: &str) -> Result<String, String> {
     let receiver = unified::Receiver::Orchard(recipient.to_raw_address_bytes());
     let receiver = vec![unified::Uitem::Data(receiver)];
@@ -343,6 +343,13 @@ fn shown_address(recipient: &Address, entered: &str) -> Result<String, String> {
     match unified::Address::decode(entered) {
         Ok((network, ..)) if network != NETWORK => {
             Err("the address that the user entered is on another network".into())
+        }
+        // ZIP 316: such an item changes when the address may be paid, and this can't check it.
+        Ok((.., address))
+            if (address.metadata_items().iter())
+                .any(|item| item.typecode().is_must_understand()) =>
+        {
+            Err("addresses that expire aren't supported".into())
         }
         Ok((.., address)) if address.items_as_parsed().contains(&receiver[0]) => Ok(entered.into()),
         _ => Err("an output doesn't pay the address that the user entered".into()),
@@ -440,6 +447,17 @@ mod tests {
         unified::Address::try_from_items(unified::Revision::R0, receivers)
             .unwrap()
             .encode(&network)
+    }
+
+    /// The Mainnet unified address of `recipient` that nobody may pay after block 500.
+    fn expiring(recipient: &Address) -> String {
+        let items = vec![
+            unified::Uitem::Data(unified::Receiver::Orchard(recipient.to_raw_address_bytes())),
+            unified::Uitem::Metadata(unified::MetadataItem::ExpiryHeight(500)),
+        ];
+        unified::Address::try_from_items(unified::Revision::R2, items)
+            .unwrap()
+            .encode(&NetworkType::Main)
     }
 
     /// The notes of a JoinSplit from wallet 7 that takes `size` notes, for a fee of 0.0001
@@ -694,6 +712,7 @@ mod tests {
         let (payment, key_switch) = (draft(2), draft(KEY_SWITCH_INPUTS));
         let other = "an output doesn't pay the address that the user entered";
         let network = "the address that the user entered is on another network";
+        let expires = "addresses that expire aren't supported";
         let misplaced = "a key switch and change can't carry a memo or an address";
         let to = main(&payment, 0);
         // Its last output has no value and no memo.
@@ -706,6 +725,7 @@ mod tests {
                 entered(NetworkType::Test, &payment.outputs[0].0),
                 network,
             ),
+            (&payment, 0, expiring(&payment.outputs[0].0), expires),
             (&payment, 0, to[..to.len() - 1].into(), other),
             (&payment, 0, format!("{to} "), other),
             (&padded, 4, main(&padded, 2), other),
