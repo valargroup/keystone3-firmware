@@ -3,15 +3,8 @@
 use alloc::{format, string::String};
 
 use orchard::{hardware_wallet::DeviceSecrets, keys::SpendingKey};
-use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::consensus::{NetworkConstants, NetworkType};
 use zeroize::Zeroizing;
-
-/// The ZIP 32 coin type of the key's account: Zcash Mainnet. The account is account 0, the
-/// one the device exports.
-pub const COIN_TYPE: u32 = 133;
-
-/// The network of the addresses that the device shows, which [`COIN_TYPE`] belongs to.
-pub(crate) const NETWORK: NetworkType = NetworkType::Main;
 
 /// The `PRF^expand_sk` domain of the key that MACs the stored [`Record`](crate::Record).
 /// Device-local, so no spec needs to assign it, but it must not collide with any other
@@ -24,6 +17,7 @@ const RECORD_MAC_DOMAIN: u8 = 0xf2;
 /// MAC key.
 pub struct Secrets {
     sk: SpendingKey,
+    network: NetworkType,
 }
 
 impl Drop for Secrets {
@@ -35,11 +29,17 @@ impl Drop for Secrets {
 }
 
 impl Secrets {
-    /// Derives the spending key of account 0 from `seed`, a ZIP 32 seed of 32 to 252 bytes.
-    pub fn from_seed(seed: &[u8]) -> Result<Self, String> {
-        let sk = SpendingKey::from_zip32_seed(seed, COIN_TYPE, zip32::AccountId::ZERO)
+    /// Derives the spending key of account 0 on `network`, the one the device exports, from
+    /// `seed`, a ZIP 32 seed of 32 to 252 bytes.
+    pub fn from_seed(seed: &[u8], network: NetworkType) -> Result<Self, String> {
+        let sk = SpendingKey::from_zip32_seed(seed, network.coin_type(), zip32::AccountId::ZERO)
             .map_err(|error| format!("ZIP 32: {error:?}"))?;
-        Ok(Self { sk })
+        Ok(Self { sk, network })
+    }
+
+    /// The network of the account.
+    pub(crate) fn network(&self) -> NetworkType {
+        self.network
     }
 
     /// The account's spending key, which only the key switch authorization proof takes.

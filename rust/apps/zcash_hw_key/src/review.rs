@@ -15,9 +15,9 @@ use orchard::{
     Address, Note,
 };
 use zcash_address::unified::{self, Container, Encoding};
+use zcash_protocol::consensus::NetworkType;
 
 use crate::{
-    secrets::NETWORK,
     signing_key,
     tx::{JoinSplit, OrchardSpend, Transaction, EMPTY_MEMO},
     wire::{Output, Request, Response, To},
@@ -34,18 +34,25 @@ pub struct Keys {
     new: FullViewingKey,
     /// The secret `s` that each key switch's trapdoor `r` comes from.
     secret: TrapdoorSecret,
+    /// The account's network, which the addresses that the user entered must be on.
+    network: NetworkType,
 }
 
 impl Keys {
-    /// From the account's Orchard viewing key, as its UFVK holds it, and the pairing values,
-    /// the public key then `s`. The device keeps both from unlock.
-    pub fn new(fvk: &[u8; 96], pairing: &[u8; PAIRING_BYTES]) -> Option<Self> {
+    /// From the account's Orchard viewing key, as its UFVK on `network` holds it, and the
+    /// pairing values, the public key then `s`. The device keeps both from unlock.
+    pub fn new(
+        fvk: &[u8; 96],
+        pairing: &[u8; PAIRING_BYTES],
+        network: NetworkType,
+    ) -> Option<Self> {
         let (public_key, secret) = pairing.split_at(PUBLIC_KEY_BYTES);
         let old = FullViewingKey::from_bytes(fvk)?;
         Some(Self {
             new: bonsai_viewing_key(&old, public_key.try_into().ok()?)?,
             old,
             secret: TrapdoorSecret::from_bytes(secret.try_into().ok()?),
+            network,
         })
     }
 
@@ -194,7 +201,7 @@ pub fn answer(
     pairing[..PUBLIC_KEY_BYTES].copy_from_slice(&public_key);
     pairing[PUBLIC_KEY_BYTES..].copy_from_slice(&secret.to_bytes());
     let old = FullViewingKey::from(secrets.spending_key());
-    let checked = Keys::new(&old.to_bytes(), &pairing)
+    let checked = Keys::new(&old.to_bytes(), &pairing, secrets.network())
         .ok_or_else(|| "the wallet has no viewing key for its Bonsai key".into())
         .and_then(|keys| check(&keys, request));
     let response = checked.and_then(|review| {
@@ -243,7 +250,7 @@ fn recipient(keys: &Keys, output: &Output) -> Result<Address, String> {
     }
     match &output.to {
         To::Change => Ok(keys.new.address_at(0u32, Scope::Internal)),
-        To::Address(text) => entered(text),
+        To::Address(text) => entered(text, keys.network),
         To::Padding(_) if output.value != 0 => Err("padding can't have a value".into()),
         To::Padding(address) => Ok(*address),
     }
@@ -251,11 +258,11 @@ fn recipient(keys: &Keys, output: &Output) -> Result<Address, String> {
 
 /// The receiver that a payment to `text` goes to. The screen shows `text` as it is, so that the
 /// user can compare it with the address that they entered. Refuses one that expires, or that
-/// isn't a unified address on [`NETWORK`] with an Orchard receiver.
-fn entered(text: &str) -> Result<Address, String> {
+/// isn't a unified address on `on` with an Orchard receiver.
+fn entered(text: &str, on: NetworkType) -> Result<Address, String> {
     let (network, _, address) =
         unified::Address::decode(text).map_err(|_| "an output pays an invalid unified address")?;
-    if network != NETWORK {
+    if network != on {
         return Err("an output pays an address on another network".into());
     }
     // ZIP 316: such an item changes when the address may be paid, and this can't check it.
@@ -318,18 +325,21 @@ mod tests {
         NoteVersion,
     };
     use std::sync::OnceLock;
-    use zcash_protocol::consensus::NetworkType;
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
     fn fvk(byte: u8) -> FullViewingKey {
-        FullViewingKey::from(Secrets::from_seed(&[byte; 32]).unwrap().spending_key())
+        FullViewingKey::from(
+            Secrets::from_seed(&[byte; 32], NetworkType::Main)
+                .unwrap()
+                .spending_key(),
+        )
     }
 
     /// Wallet 7's secrets, its key's record and the stored bytes, built once.
     fn device() -> &'static (Secrets, Record, Vec<u8>) {
         static DEVICE: OnceLock<(Secrets, Record, Vec<u8>)> = OnceLock::new();
         DEVICE.get_or_init(|| {
-            let secrets = Secrets::from_seed(&[7; 32]).unwrap();
+            let secrets = Secrets::from_seed(&[7; 32], NetworkType::Main).unwrap();
             let (record, stored) = Record::create(&secrets);
             (secrets, record, stored)
         })
@@ -343,7 +353,12 @@ mod tests {
     /// The keys the device keeps from unlock for wallet 7.
     fn unlocked() -> Keys {
         let (secrets, record, _) = device();
-        Keys::new(&fvk(7).to_bytes(), &record.pairing(secrets)).unwrap()
+        Keys::new(
+            &fvk(7).to_bytes(),
+            &record.pairing(secrets),
+            NetworkType::Main,
+        )
+        .unwrap()
     }
 
     /// A note of `value` to `fvk`'s first address, with `rho` and `rseed` from `salt`.
@@ -641,7 +656,7 @@ mod tests {
         let (secrets, record, stored) = device();
         let mut pairing = record.pairing(secrets);
         pairing[PAIRING_BYTES - 1] ^= 1;
-        let other = Keys::new(&fvk(7).to_bytes(), &pairing).unwrap();
+        let other = Keys::new(&fvk(7).to_bytes(), &pairing, NetworkType::Main).unwrap();
         let mut key_switch = paying_key_switch();
         let shown = check(&other, &encode(&key_switch)).unwrap().sighash;
         let answered = answer(secrets, stored, &encode(&key_switch), &shown, no_prover);

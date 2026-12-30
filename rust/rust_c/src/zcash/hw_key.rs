@@ -27,7 +27,7 @@ use app_zcash_hw_key::{
 use zcash_vendor::{
     zcash_address::unified::{Container, Encoding, Fvk, Ufvk, Uitem},
     zcash_keys::keys::UnifiedFullViewingKey,
-    zcash_protocol::consensus::MainNetwork,
+    zcash_protocol::consensus::{MainNetwork, Network, Parameters},
 };
 
 mod prover;
@@ -37,6 +37,8 @@ unsafe extern "C" {
     /// The public key then `s` of the current account's key, or null when unlock didn't load
     /// them.
     fn GetCurrentAccountZcashHwKeyPairing() -> *const u8;
+    /// The same for the current account's Testnet key, or null while Testnet is off.
+    fn GetCurrentZcashTestnetHwKeyPairing() -> *const u8;
     /// Reads the current account's stored record. Returns 0, or nonzero when it can't.
     fn ReadCurrentZcashHwKeyRecord(record: *mut u8, len: u32) -> i32;
     /// Replaces the current account's stored record. Returns 0, or nonzero when it can't.
@@ -70,7 +72,7 @@ pub unsafe extern "C" fn zcash_hw_key_open(
     {
         return UNUSABLE;
     }
-    let Ok(secrets) = Secrets::from_seed(extract_array!(seed, u8, seed_len)) else {
+    let Ok(secrets) = secrets(extract_array!(seed, u8, seed_len), Network::MainNetwork) else {
         return UNUSABLE;
     };
     match Record::open(&secrets, extract_array!(record, u8, record_len)) {
@@ -84,13 +86,14 @@ pub unsafe extern "C" fn zcash_hw_key_open(
     }
 }
 
-/// Builds the Bonsai key of the account whose seed is `seed`, which takes seconds, and writes
-/// the record to store to `record` and the public key then `s` to `pairing`. Returns 0, or -1
-/// when the seed or a buffer is unusable.
+/// Builds the Bonsai key of the account whose seed is `seed`, on Testnet when `testnet` is set
+/// and on Mainnet otherwise, which takes seconds. Writes the record to store to `record` and the
+/// public key then `s` to `pairing`. Returns 0, or -1 when the seed or a buffer is unusable.
 #[no_mangle]
 pub unsafe extern "C" fn zcash_hw_key_build(
     seed: PtrBytes,
     seed_len: u32,
+    testnet: bool,
     record: PtrBytes,
     record_len: u32,
     pairing: PtrBytes,
@@ -104,7 +107,12 @@ pub unsafe extern "C" fn zcash_hw_key_build(
     {
         return UNUSABLE;
     }
-    let Ok(secrets) = Secrets::from_seed(extract_array!(seed, u8, seed_len)) else {
+    let network = if testnet {
+        Network::TestNetwork
+    } else {
+        Network::MainNetwork
+    };
+    let Ok(secrets) = secrets(extract_array!(seed, u8, seed_len), network) else {
         return UNUSABLE;
     };
     let (built, bytes) = Record::create(&secrets);
@@ -113,13 +121,19 @@ pub unsafe extern "C" fn zcash_hw_key_build(
     OPENED
 }
 
+/// The secrets of account 0 on `network` of the wallet whose seed is `seed`.
+fn secrets(seed: &[u8], network: Network) -> Result<Secrets, String> {
+    Secrets::from_seed(seed, network.network_type())
+}
+
 /// Whether a `zcash-pczt` payload is a hardware wallet key request rather than a PCZT.
 pub(super) fn handles(data: &[u8]) -> bool {
     data.starts_with(wire::MAGIC)
 }
 
-/// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
-/// without the seed. Only account 0 has the key, and only once unlock loaded it.
+/// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock, or
+/// from turning on Testnet, both on `network`, without the seed. Only account 0 has the key, and
+/// only once unlock loaded it.
 /// Requests come by QR only: over USB the device signs on a task with a smaller stack than
 /// the signer needs. Refuses a review that the screen can't lay out in full, such as one
 /// with a memo of 300 line feeds. The device signs only what passed this, which its caller keeps
@@ -129,30 +143,35 @@ pub(super) fn check(
     ufvk: &str,
     account: u32,
     over_usb: bool,
+    network: Network,
 ) -> Result<Review, ZcashError> {
     if over_usb {
         return Err(refused(
             "hardware wallet key requests are only supported over QR",
         ));
     }
-    let pairing = pairing().filter(|_| account == 0).ok_or_else(|| {
+    let pairing = pairing(network).filter(|_| account == 0).ok_or_else(|| {
         refused("only Zcash account 0 has a hardware wallet key, and passphrase wallets have none")
     })?;
-    let keys =
-        keys(ufvk, &pairing).ok_or_else(|| refused("the account has no Orchard viewing key"))?;
+    let keys = keys(ufvk, &pairing, network)
+        .ok_or_else(|| refused("the account has no Orchard viewing key"))?;
     let review = review::check(&keys, data).map_err(refused)?;
     let (orchard, inputs) = (review.orchard_inputs.len(), review.inputs.len());
-    if height(orchard, inputs, &review.outputs) > MAX_HEIGHT {
+    let network_row = match network {
+        Network::MainNetwork => 0,
+        Network::TestNetwork => items(&["Testnet"]),
+    };
+    if network_row + height(orchard, inputs, &review.outputs) > MAX_HEIGHT {
         return Err(refused("the review is too long for the screen"));
     }
     Ok(review)
 }
 
-/// The keys of the account whose viewing key is `ufvk` and whose key's `pairing` the device
-/// keeps from unlock, if it has an Orchard viewing key.
-fn keys(ufvk: &str, pairing: &[u8; PAIRING_BYTES]) -> Option<Keys> {
-    let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk).ok()?;
-    Keys::new(&ufvk.orchard()?.to_bytes(), pairing)
+/// The keys of the account on `network` whose viewing key is `ufvk` and whose key's `pairing`
+/// the device keeps, if it has an Orchard viewing key.
+fn keys(ufvk: &str, pairing: &[u8; PAIRING_BYTES], network: Network) -> Option<Keys> {
+    let ufvk = UnifiedFullViewingKey::decode(&network, ufvk).ok()?;
+    Keys::new(&ufvk.orchard()?.to_bytes(), pairing, network.network_type())
 }
 
 /// What the hardware wallet key adds to `old`, the check of the scanned address `text` against
@@ -164,11 +183,11 @@ pub(super) fn verify_address(
     text: &str,
     old: &VerificationResult,
 ) -> Option<ZcashAddressVerification> {
-    let pairing = pairing()?;
+    let pairing = pairing(Network::MainNetwork)?;
     match old {
         VerificationResult::Owned => Some(ZcashAddressVerification::ZcashOldAddressOwned),
         VerificationResult::NotOwned => {
-            let new = new_ufvk(ufvk, &keys(ufvk, &pairing)?)?;
+            let new = new_ufvk(ufvk, &keys(ufvk, &pairing, Network::MainNetwork)?)?;
             (address_verification::verify(&MainNetwork, &new, text) == VerificationResult::Owned)
                 .then_some(ZcashAddressVerification::ZcashAddressOwned)
         }
@@ -226,8 +245,9 @@ pub(super) fn display(
     data: &[u8],
     ufvk: &str,
     checked: &[u8; 32],
+    network: Network,
 ) -> Result<DisplayPczt, ZcashError> {
-    let review = check(data, ufvk, 0, false)?;
+    let review = check(data, ufvk, 0, false, network)?;
     if review.sighash != *checked {
         return Err(refused("the transaction isn't the one that was checked"));
     }
@@ -272,43 +292,53 @@ pub(super) fn display(
 
 /// Checks the request again with `seed` and approves its transaction, if that's still the one
 /// with the SigHash `checked`, which the screen showed. Restores the Bonsai key from the stored
-/// record, or rebuilds it and stores the new record when the stored one fails. A key switch's
-/// proof takes about two minutes.
+/// record, or rebuilds it and stores the new record when the stored one fails. Only Mainnet's key
+/// has a stored record, so each Testnet answer rebuilds the key, which takes about 6 s. A key
+/// switch's proof takes about two minutes.
 pub(super) fn sign(
     data: &[u8],
     checked: &[u8; 32],
     account: u32,
     seed: &[u8],
     over_usb: bool,
+    network: Network,
 ) -> Result<Vec<u8>, ZcashError> {
     if over_usb || account != 0 {
         return Err(refused(
             "only Zcash account 0 answers hardware wallet key requests",
         ));
     }
-    let secrets = Secrets::from_seed(seed).map_err(|_| refused("the seed can't derive the key"))?;
+    let secrets = secrets(seed, network).map_err(|_| refused("the seed can't derive the key"))?;
+    let mainnet = network == Network::MainNetwork;
     let mut stored = vec![0; RECORD_BYTES];
     // A record that can't be read stays zero, which fails its check and is rebuilt.
-    read_record(&mut stored);
+    if mainnet {
+        read_record(&mut stored);
+    }
     let answer = review::answer(&secrets, &stored, data, checked, prover::prove);
-    if let Some(rebuilt) = answer.rebuilt {
+    if let Some(rebuilt) = answer.rebuilt.filter(|_| mainnet) {
         // A failed write only costs the next signature a rebuild.
         write_record(&rebuilt.bytes);
     }
     answer.response.map_err(refused)
 }
 
-/// The public key then `s` of the current account's key, once unlock loaded them. `None`
-/// for a passphrase wallet.
-fn pairing() -> Option<[u8; PAIRING_BYTES]> {
+/// The public key then `s` of the current account's key on `network`, once unlock loaded them or
+/// the user turned on Testnet. `None` for a passphrase wallet.
+fn pairing(network: Network) -> Option<[u8; PAIRING_BYTES]> {
     #[cfg(not(test))]
-    // SAFETY: a non-null pairing points at the `PAIRING_BYTES` the C side keeps from unlock.
+    // SAFETY: a non-null pairing points at the `PAIRING_BYTES` the C side keeps.
     return unsafe {
-        let pairing = GetCurrentAccountZcashHwKeyPairing();
+        let pairing = match network {
+            Network::MainNetwork => GetCurrentAccountZcashHwKeyPairing(),
+            Network::TestNetwork => GetCurrentZcashTestnetHwKeyPairing(),
+        };
         (!pairing.is_null()).then(|| *pairing.cast::<[u8; PAIRING_BYTES]>())
     };
     #[cfg(test)]
-    tests::PAIRING.get()
+    tests::PAIRING
+        .get()
+        .filter(|_| network == Network::MainNetwork)
 }
 
 /// Reads the current account's stored record into `record`.
@@ -400,7 +430,7 @@ mod tests {
     fn checks_new_and_old_addresses() {
         let key = |seed: u8| derive_ufvk(&MainNetwork, &[seed; 32], "m/32'/133'/0'").unwrap();
         let (ours, theirs) = (key(7), key(9));
-        let secrets = Secrets::from_seed(&[7; 32]).unwrap();
+        let secrets = secrets(&[7; 32], Network::MainNetwork).unwrap();
         let pairing = Record::create(&secrets).0.pairing(&secrets);
         let check = |text: String| unsafe {
             let (key, text) = (convert_c_char(ours.clone()), convert_c_char(text));
