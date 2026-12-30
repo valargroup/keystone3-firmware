@@ -14,14 +14,14 @@ use super::{
 };
 use crate::common::{types::PtrBytes, utils::convert_c_char};
 use crate::{extract_array, extract_array_mut};
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 use app_zcash::{
     address_verification::{self, VerificationResult},
     errors::ZcashError,
     pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo},
 };
 use app_zcash_hw_key::{
-    review::{self, Checked, Keys, ReviewedOutput},
+    review::{self, Keys, Review, ReviewedOutput},
     wire, Record, RecordError, Secrets, PAIRING_BYTES, RECORD_BYTES,
 };
 use zcash_vendor::{
@@ -122,13 +122,14 @@ pub(super) fn handles(data: &[u8]) -> bool {
 /// without the seed. Only account 0 has the key, and only once unlock loaded it.
 /// Requests come by QR only: over USB the device signs on a task with a smaller stack than
 /// the signer needs. Refuses a review that the screen can't lay out in full, such as one
-/// with a memo of 300 line feeds. The device signs only what passed this.
+/// with a memo of 300 line feeds. The device signs only what passed this, which its caller keeps
+/// the SigHash of.
 pub(super) fn check(
     data: &[u8],
     ufvk: &str,
     account: u32,
     over_usb: bool,
-) -> Result<Checked, ZcashError> {
+) -> Result<Review, ZcashError> {
     if over_usb {
         return Err(refused(
             "hardware wallet key requests are only supported over QR",
@@ -139,17 +140,12 @@ pub(super) fn check(
     })?;
     let keys =
         keys(ufvk, &pairing).ok_or_else(|| refused("the account has no Orchard viewing key"))?;
-    let checked = review::check(&keys, data).map_err(refused)?;
-    let (review, notice) = match &checked {
-        Checked::Export => return Ok(checked),
-        Checked::KeySwitch { review, .. } => (review, KEY_SWITCH_NOTICE),
-        Checked::Payment(review) => (review, ""),
-    };
+    let review = review::check(&keys, data).map_err(refused)?;
     let (orchard, inputs) = (review.orchard_inputs.len(), review.inputs.len());
-    if height(notice, orchard, inputs, &review.outputs) > MAX_HEIGHT {
+    if height(orchard, inputs, &review.outputs) > MAX_HEIGHT {
         return Err(refused("the review is too long for the screen"));
     }
-    Ok(checked)
+    Ok(review)
 }
 
 /// The keys of the account whose viewing key is `ufvk` and whose key's `pairing` the device
@@ -191,84 +187,50 @@ fn new_ufvk(ufvk: &str, keys: &Keys) -> Option<String> {
     Some(new.encode(&network))
 }
 
-/// What the review of a key switch says first.
-const KEY_SWITCH_NOTICE: &str = "Key switch. It spends notes at the wallet's old addresses. The \
-                                 change goes to an address that needs this device to sign every \
-                                 payment.";
-
-/// An upper bound on the height in pixels of a review that starts with `notice` and lists
-/// `orchard` old Orchard notes, `inputs` Ironwood ones and `outputs`, as `bonsai::height` is
-/// of a transparent Bonsai payment's. No amount is longer than the largest one.
-fn height(notice: &str, orchard: usize, inputs: usize, outputs: &[ReviewedOutput]) -> usize {
-    let fee = zec(u64::MAX);
-    let amount = if notice.is_empty() {
-        fee.clone()
-    } else {
-        kept(u64::MAX)
-    };
+/// An upper bound on the height in pixels of a review that lists `orchard` old Orchard notes,
+/// `inputs` Ironwood ones and `outputs`, as `bonsai::height` is of a transparent Bonsai
+/// payment's. It has up to three amounts above them, none longer than the largest one.
+fn height(orchard: usize, inputs: usize, outputs: &[ReviewedOutput]) -> usize {
+    let amount = zec(u64::MAX);
     let spent = |notes| core::iter::repeat(1).take(notes);
     let made = outputs
         .iter()
         .map(|output| output_lines(recipient(output), output.memo.as_deref()));
-    items(&[notice, &amount, &fee]) + section(spent(orchard)) + section(spent(inputs).chain(made))
+    items(&[amount.as_str(); 3]) + section(spent(orchard)) + section(spent(inputs).chain(made))
 }
 
-/// What the Amount row says when a key switch keeps all of `value` in the wallet.
-fn kept(value: u64) -> String {
-    format!("{}, kept in this wallet", zec(value))
-}
-
-/// What the Amount row shows: what `outputs` send to anyone but the wallet's change address.
-/// A key switch normally sends nothing, and then the row says what it keeps. So a bare amount
-/// always means that money goes to an address in the list. `None` if the values overflow.
-fn amount(outputs: &[ReviewedOutput], key_switch: bool) -> Option<String> {
+/// What `outputs` send to addresses, and what they keep in the wallet as change. `None` if the
+/// values overflow.
+fn totals(outputs: &[ReviewedOutput]) -> Option<(u64, u64)> {
     let total = |change: bool| {
-        let outputs = outputs.iter().filter(|output| output.change == change);
-        outputs
+        let outputs = outputs.iter();
+        let values = outputs.filter(|output| output.address.is_none() == change);
+        values
             .map(|output| output.value)
             .try_fold(0u64, u64::checked_add)
     };
-    Some(match total(false)? {
-        0 if key_switch => kept(total(true)?),
-        sent => zec(sent),
-    })
+    Some((total(false)?, total(true)?))
 }
 
 /// What the screen shows for the recipient of `output`. An internal address means nothing to
 /// the user.
 fn recipient(output: &ReviewedOutput) -> &str {
-    if output.change {
-        "<internal-address>"
-    } else {
-        &output.address
-    }
+    output.address.as_deref().unwrap_or("<internal-address>")
 }
 
-/// The request in the form of the Zcash transaction screen. A transaction lists the notes
-/// it spends and every output under Ironwood, and a key switch first says what it does and
-/// lists the old Orchard notes it spends under Orchard. Pairing says what it shares.
-pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError> {
-    let (review, notice) = match check(data, ufvk, 0, false)? {
-        Checked::Export => {
-            let mut display = DisplayPczt::from(&ParsedPczt::new(
-                None,
-                None,
-                None,
-                String::new(),
-                String::new(),
-                false,
-            ));
-            display.hw_key_notice = convert_c_char(
-                "Pair this device's hardware wallet key with the wallet. It shares the viewing \
-                 key of Zcash account 0, the key's public key and its key commitment trapdoor \
-                 secret."
-                    .into(),
-            );
-            return Ok(display);
-        }
-        Checked::KeySwitch { review, .. } => (review, Some(KEY_SWITCH_NOTICE)),
-        Checked::Payment(review) => (review, None),
-    };
+/// The request in the form of the Zcash transaction screen, once [`check`] passed it with the
+/// SigHash `checked`. A transaction lists the notes it spends and every output under Ironwood.
+/// A key switch also says how much stays in the wallet, and lists the old Orchard notes it
+/// spends under Orchard.
+pub(super) fn display(
+    data: &[u8],
+    ufvk: &str,
+    checked: &[u8; 32],
+) -> Result<DisplayPczt, ZcashError> {
+    let review = check(data, ufvk, 0, false)?;
+    if review.sighash != *checked {
+        return Err(refused("the transaction isn't the one that was checked"));
+    }
     let spent = |inputs: &[u64]| {
         let notes = inputs.iter();
         notes
@@ -282,37 +244,39 @@ pub(super) fn display(data: &[u8], ufvk: &str) -> Result<DisplayPczt, ZcashError
         .iter()
         .map(|output| {
             ParsedTo::new(
-                recipient(output).into(),
+                recipient(output).to_owned(),
                 zec(output.value),
                 output.value,
-                output.change,
+                output.address.is_none(),
                 false,
                 output.memo.clone(),
                 output.mine,
             )
         })
         .collect();
-    let amount = amount(&review.outputs, notice.is_some())
-        .ok_or_else(|| refused("the payment's outputs overflow"))?;
+    let (sent, kept) =
+        totals(&review.outputs).ok_or_else(|| refused("the transaction's outputs overflow"))?;
     let mut display = DisplayPczt::from(&ParsedPczt::new(
         None,
         orchard,
         Some(ParsedOrchard::new(spent(&review.inputs), to)),
-        amount,
+        zec(sent),
         zec(review.fee),
         false,
     ));
-    if let Some(notice) = notice {
-        display.hw_key_notice = convert_c_char(notice.into());
+    if review.is_key_switch() {
+        display.kept_value = convert_c_char(zec(kept));
     }
     Ok(display)
 }
 
-/// Checks the request again with `seed` and answers it. Restores the Bonsai key from the
-/// stored record, or rebuilds it and stores the new record when the stored one fails. A key
-/// switch's proof takes about two minutes.
+/// Checks the request again with `seed` and approves its transaction, if that's still the one
+/// with the SigHash `checked`, which the screen showed. Restores the Bonsai key from the stored
+/// record, or rebuilds it and stores the new record when the stored one fails. A key switch's
+/// proof takes about two minutes.
 pub(super) fn sign(
     data: &[u8],
+    checked: &[u8; 32],
     account: u32,
     seed: &[u8],
     over_usb: bool,
@@ -326,7 +290,7 @@ pub(super) fn sign(
     let mut stored = vec![0; RECORD_BYTES];
     // A record that can't be read stays zero, which fails its check and is rebuilt.
     read_record(&mut stored);
-    let answer = review::answer(&secrets, &stored, data, prover::prove);
+    let answer = review::answer(&secrets, &stored, data, checked, prover::prove);
     if let Some(rebuilt) = answer.rebuilt {
         // A failed write only costs the next signature a rebuild.
         write_record(&rebuilt.bytes);
@@ -392,7 +356,7 @@ mod tests {
     }
 
     /// Wallet 7's new external addresses 0 and 5, its new internal address 0 and its old
-    /// external address 0, as the Vizor key switch demo's wallet derives them.
+    /// external address 0, as the wallet library derives them.
     const NEW_0: &str =
         "1e19c14bc18f74497c1ec489375aed04b7ac59f7d9d51be1137c70ba27df8988f157dadbad67dc82992bb7";
     const NEW_5: &str =
@@ -499,44 +463,37 @@ mod tests {
         }
     }
 
-    /// The screen lays out a payment of two notes with a full memo to each of two recipients,
-    /// and a key switch of 40 notes. A memo of 300 line feeds is refused, and so are 24
-    /// recipients.
-    #[test]
-    fn bounds_the_review() {
-        let output = |memo: Option<&str>| ReviewedOutput {
-            address: "u".repeat(141),
-            value: 1,
-            change: false,
+    /// An output of `value` to an address with this `memo`.
+    fn output(value: u64, memo: Option<&str>) -> ReviewedOutput {
+        ReviewedOutput {
+            address: Some("u".repeat(141)),
+            value,
             mine: false,
             memo: memo.map(Into::into),
-        };
-        let words = "a ".repeat(256);
-        let feeds = "\n".repeat(300);
-        assert!(height("", 0, 2, &[output(Some(&words)), output(Some(&words))]) <= MAX_HEIGHT);
-        assert!(height(KEY_SWITCH_NOTICE, 20, 20, &[output(None), output(None)]) <= MAX_HEIGHT);
-        assert!(height("", 0, 2, &[output(Some(&feeds))]) > MAX_HEIGHT);
-        let many: Vec<_> = (0..24).map(|_| output(None)).collect();
-        assert!(height("", 0, 2, &many) > MAX_HEIGHT);
+        }
     }
 
-    /// The Amount row of a key switch says what it keeps, unless some of it goes to another
-    /// address. A payment's leaves out the change.
+    /// The screen lays out a transaction with a full memo to each of two recipients, and a key
+    /// switch of 40 notes. A memo of 300 line feeds is refused, and so are 24 recipients.
     #[test]
-    fn a_key_switch_shows_what_it_keeps() {
-        let output = |value, change| ReviewedOutput {
-            address: "u".repeat(141),
-            value,
-            change,
-            mine: false,
-            memo: None,
-        };
-        let shown = |outputs: &[_], key_switch| amount(outputs, key_switch).unwrap();
-        let (kept, sent) = (output(399_812_000, true), output(300_000_000, false));
-        assert_eq!(shown(&[kept], true), "3.99812 ZEC, kept in this wallet");
-        assert_eq!(shown(&[sent], true), "3 ZEC");
-        let payment = [output(300_000_000, false), output(99_812_000, true)];
-        assert_eq!(shown(&payment, true), "3 ZEC");
-        assert_eq!(shown(&payment, false), "3 ZEC");
+    fn bounds_the_review() {
+        let words = "a ".repeat(256);
+        let feeds = "\n".repeat(300);
+        assert!(height(0, 2, &[output(1, Some(&words)), output(1, Some(&words))]) <= MAX_HEIGHT);
+        assert!(height(20, 20, &[output(1, None), output(1, None)]) <= MAX_HEIGHT);
+        assert!(height(0, 2, &[output(1, Some(&feeds))]) > MAX_HEIGHT);
+        let many: Vec<_> = (0..24).map(|_| output(1, None)).collect();
+        assert!(height(0, 2, &many) > MAX_HEIGHT);
+    }
+
+    /// What goes to an address, even one of the wallet's own, is sent, and only change is kept.
+    #[test]
+    fn tells_what_is_sent_from_what_is_kept() {
+        let mut mine = output(20, None);
+        mine.mine = true;
+        let mut change = output(300, None);
+        change.address = None;
+        assert_eq!(totals(&[output(1, None), mine, change]), Some((21, 300)));
+        assert_eq!(totals(&[output(u64::MAX, None), output(1, None)]), None);
     }
 }

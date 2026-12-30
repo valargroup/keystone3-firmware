@@ -1,8 +1,7 @@
-//! The QR payloads between a wallet and the device, in the encoding of the Vizor key
-//! switch demo (`HWKS`, version 14), carried in a `zcash-pczt` UR. No PCZT format covers a
-//! JoinSplit bundle yet, so a request carries the unsigned transaction and, for each
-//! JoinSplit and each spend of old Orchard notes, the full notes the device checks it
-//! against.
+//! The QR payloads between a wallet and the device (`HWKS`, version 15), carried in a
+//! `zcash-pczt` UR. No PCZT format covers a JoinSplit bundle yet, so a request has what the
+//! device can't derive: the full notes of each JoinSplit and of each spend of old Orchard notes,
+//! and who the new ones are for. The device builds the transaction from them.
 
 use alloc::{
     boxed::Box,
@@ -13,33 +12,63 @@ use alloc::{
 
 use bonsai::PUBLIC_KEY_BYTES;
 use orchard::{
+    bundle::commitments::OpaquePayloadHash,
     hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_ORCHARD_INPUTS, KEY_SWITCH_OUTPUTS},
     note::{RandomSeed, Rho},
     value::NoteValue,
     Address, Note, NoteVersion,
 };
 
+use crate::{tx::CONSENSUS_BRANCH_ID, PAIRING_BYTES};
+
 /// Every payload starts with these bytes and a version.
 pub const MAGIC: &[u8; 4] = b"HWKS";
-const VERSION: u8 = 14;
+const VERSION: u8 = 15;
 
-const EXPORT_REQUEST: u8 = 1;
-const EXPORT_RESPONSE: u8 = 2;
-const KEY_SWITCH_REQUEST: u8 = 3;
-const KEY_SWITCH_RESPONSE: u8 = 4;
-const PAYMENT_REQUEST: u8 = 5;
-const PAYMENT_RESPONSE: u8 = 6;
+const KEY_SWITCH_REQUEST: u8 = 1;
+const KEY_SWITCH_RESPONSE: u8 = 2;
+const PAYMENT_REQUEST: u8 = 3;
+const PAYMENT_RESPONSE: u8 = 4;
 
-/// A JoinSplit's notes: the full input notes, so the device can recompute their nullifiers,
-/// and each output's recipient, value, `rseed`, memo and the text of the address that the user
-/// entered for it, empty if none. Output `i` takes the nullifier of input `i` as its `rho`.
-/// Zero-value notes fill the slots that the JoinSplit's size leaves over.
+/// Who gets an output, by the byte that starts it.
+const TO_CHANGE: u8 = 0;
+const TO_ADDRESS: u8 = 1;
+const TO_PADDING: u8 = 2;
+
+/// A JoinSplit's notes. Zero-value notes fill the slots that its size leaves over.
 #[derive(Clone, Debug)]
 pub struct Notes {
-    /// The notes it spends.
+    /// The notes it spends, in full, so the device can compute their nullifiers.
     pub inputs: Vec<Note>,
-    /// The notes it makes, before their `rho` is set.
-    pub outputs: Vec<(Address, u64, [u8; 32], Memo, String)>,
+    /// The notes it makes. Output `i` takes the nullifier of input `i` as its `rho`.
+    pub outputs: Vec<Output>,
+}
+
+/// A note that a JoinSplit makes.
+#[derive(Clone, Debug)]
+pub struct Output {
+    /// Its value in zatoshis.
+    pub value: u64,
+    /// The seed of its randomness.
+    pub rseed: [u8; 32],
+    /// The hash of its opaque payload. The device signs it without the payload, which isn't made
+    /// from the notes and can't change who is paid or how much.
+    pub payload: OpaquePayloadHash,
+    /// Its memo.
+    pub memo: Memo,
+    /// Who gets it.
+    pub to: To,
+}
+
+/// Who gets an output.
+#[derive(Clone, Debug)]
+pub enum To {
+    /// The wallet, at the change address that the device derives itself.
+    Change,
+    /// Whoever has this unified address, which the device shows.
+    Address(String),
+    /// Nobody, since the output only fills a slot. This is a random address.
+    Padding(Address),
 }
 
 /// An output's memo as the note encryption takes it, padded with zeros (ZIP 302). Boxed to
@@ -50,44 +79,32 @@ pub type Memo = Box<[u8; 512]>;
 /// slots that the wallet leaves over.
 pub type OrchardNotes = [Note; KEY_SWITCH_ORCHARD_INPUTS];
 
-/// What the wallet asks the device.
+/// The transaction that the wallet asks the device to approve, on NU9's branch.
 #[derive(Clone, Debug)]
-pub enum Request {
-    /// Share the viewing key, the trapdoor secret `s` and the Bonsai public key.
-    Export,
-    /// Authorize a key switch.
-    KeySwitch {
-        /// Its v7 encoding before its proofs are in.
-        transaction: Vec<u8>,
-        /// Each JoinSplit's notes, in the transaction's order.
-        notes: Vec<Notes>,
-        /// Each OrchardRecovery proof's notes, in the transaction's order.
-        orchard: Vec<OrchardNotes>,
-    },
-    /// Sign a payment.
-    Payment {
-        /// Its v7 encoding before the JoinSplit proofs are in.
-        transaction: Vec<u8>,
-        /// Each JoinSplit's notes, in the transaction's order.
-        notes: Vec<Notes>,
-    },
+pub struct Request {
+    /// The last height it may be mined at.
+    pub expiry_height: u32,
+    /// The fee in zatoshis.
+    pub fee: u64,
+    /// The SigHash of the transaction that the wallet built, if it has the device's keys. The
+    /// device then refuses before a key switch's long proof if it builds another one.
+    pub sighash: Option<[u8; 32]>,
+    /// Each JoinSplit's notes.
+    pub joinsplits: Vec<Notes>,
+    /// The notes of each OrchardRecovery proof of a key switch, or `None` for a payment.
+    pub orchard: Option<Vec<OrchardNotes>>,
 }
 
 /// What the device answers.
 #[derive(Clone, Debug)]
 pub enum Response {
-    /// The keys the wallet needs.
-    Export {
-        /// The full viewing key `ak || nk || rivk` of the old addresses. The Bonsai public
-        /// key turns it into the one of the new addresses.
-        fvk: [u8; 96],
-        /// The secret `s` that the key commitment's trapdoor `r` comes from.
-        secret: [u8; 32],
-        /// The Bonsai public key.
-        public_key: [u8; PUBLIC_KEY_BYTES],
-    },
-    /// The key switch authorization proof, signing the key switch's SigHash.
+    /// A key switch's authorization proof, and what the wallet needs to build the transaction.
     KeySwitch {
+        /// The Bonsai public key, then the secret `s` that the key commitment's trapdoor `r`
+        /// comes from.
+        pairing: [u8; PAIRING_BYTES],
+        /// The SigHash that the proof signs.
+        sighash: [u8; 32],
         /// orchard's `KeySwitchAuthProof` bytes.
         auth_proof: Vec<u8>,
     },
@@ -104,18 +121,24 @@ impl Request {
     /// Parses a payload, refusing anything malformed or with trailing bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut reader = Reader::new(bytes)?;
-        let request = match reader.byte()? {
-            EXPORT_REQUEST => Request::Export,
-            KEY_SWITCH_REQUEST => Request::KeySwitch {
-                transaction: reader.bytes()?.to_vec(),
-                notes: reader.notes(true)?,
-                orchard: reader.orchard_notes()?,
-            },
-            PAYMENT_REQUEST => Request::Payment {
-                transaction: reader.bytes()?.to_vec(),
-                notes: reader.notes(false)?,
-            },
+        let key_switch = match reader.byte()? {
+            KEY_SWITCH_REQUEST => true,
+            PAYMENT_REQUEST => false,
             tag => return Err(format!("unknown request type {tag}")),
+        };
+        if u32::from_le_bytes(reader.array()?) != CONSENSUS_BRANCH_ID {
+            return Err("the transaction isn't on NU9's branch".into());
+        }
+        let request = Request {
+            expiry_height: u32::from_le_bytes(reader.array()?),
+            fee: u64::from_le_bytes(reader.array()?),
+            sighash: match reader.byte()? {
+                0 => None,
+                1 => Some(reader.array()?),
+                _ => return Err("invalid SigHash".into()),
+            },
+            joinsplits: reader.notes(key_switch)?,
+            orchard: key_switch.then(|| reader.orchard_notes()).transpose()?,
         };
         reader.finish()?;
         Ok(request)
@@ -128,18 +151,14 @@ impl Response {
         let mut out = MAGIC.to_vec();
         out.push(VERSION);
         match self {
-            Response::Export {
-                fvk,
-                secret,
-                public_key,
+            Response::KeySwitch {
+                pairing,
+                sighash,
+                auth_proof,
             } => {
-                out.push(EXPORT_RESPONSE);
-                out.extend_from_slice(fvk);
-                out.extend_from_slice(secret);
-                out.extend_from_slice(public_key);
-            }
-            Response::KeySwitch { auth_proof } => {
                 out.push(KEY_SWITCH_RESPONSE);
+                out.extend_from_slice(pairing);
+                out.extend_from_slice(sighash);
                 put_bytes(&mut out, auth_proof);
             }
             Response::Payment {
@@ -162,45 +181,21 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 /// The notes a payment's JoinSplit takes and makes, for each size that has a circuit.
-const PAYMENT_SIZES: &[(usize, usize)] = &[(2, 2), (5, 5)];
+const PAYMENT_SIZES: &[(u8, u8)] = &[(2, 2), (5, 5)];
 
 /// The same for a key switch.
-const KEY_SWITCH_SIZES: &[(usize, usize)] = &[(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS)];
+const KEY_SWITCH_SIZES: &[(u8, u8)] = &[(KEY_SWITCH_INPUTS as u8, KEY_SWITCH_OUTPUTS as u8)];
 
-/// The number of notes a JoinSplit takes and makes, if a key switch, or a payment if not
-/// `key_switch`, has a circuit for them.
-pub(crate) fn joinsplit_size(
-    inputs: u64,
-    outputs: u64,
-    key_switch: bool,
-) -> Result<(usize, usize), String> {
-    let (kind, sizes) = if key_switch {
-        ("key switch", KEY_SWITCH_SIZES)
-    } else {
-        ("payment", PAYMENT_SIZES)
-    };
-    sizes
-        .iter()
-        .copied()
-        .find(|&(n, m)| (n as u64, m as u64) == (inputs, outputs))
-        .ok_or_else(|| format!("a {kind} has no {inputs}x{outputs} JoinSplit"))
-}
-
-/// Reads a payload or a transaction front to back.
-pub(crate) struct Reader<'a> {
+/// Reads a payload front to back.
+struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
-    /// Starts at the first of `bytes`.
-    pub(crate) fn over(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
-    }
-
     /// Starts after a valid header.
     fn new(bytes: &'a [u8]) -> Result<Self, String> {
-        let mut reader = Self::over(bytes);
+        let mut reader = Self { bytes, at: 0 };
         if reader.take(MAGIC.len())? != MAGIC || reader.byte()? != VERSION {
             return Err(format!("not a version {VERSION} key switch payload"));
         }
@@ -208,7 +203,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The next `n` bytes.
-    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self
             .at
             .checked_add(n)
@@ -220,23 +215,13 @@ impl<'a> Reader<'a> {
     }
 
     /// The next byte.
-    pub(crate) fn byte(&mut self) -> Result<u8, String> {
+    fn byte(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
     }
 
     /// The next `N` bytes.
-    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
         Ok(self.take(N)?.try_into().expect("took N bytes"))
-    }
-
-    /// The next compactSize. It may be in a longer form than its value needs.
-    pub(crate) fn compact_size(&mut self) -> Result<u64, String> {
-        Ok(match self.byte()? {
-            0xfd => u16::from_le_bytes(self.array()?).into(),
-            0xfe => u32::from_le_bytes(self.array()?).into(),
-            0xff => u64::from_le_bytes(self.array()?),
-            n => n.into(),
-        })
     }
 
     /// The next length-prefixed byte string.
@@ -262,15 +247,23 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| "invalid note".to_string())
     }
 
-    /// The next output's recipient, value, `rseed`, memo and entered address.
-    fn output(&mut self) -> Result<(Address, u64, [u8; 32], Memo, String), String> {
-        Ok((
-            self.address()?,
-            u64::from_le_bytes(self.array()?),
-            self.array()?,
-            self.memo()?,
-            String::from_utf8(self.bytes()?.to_vec()).map_err(|_| "an address isn't text")?,
-        ))
+    /// The next output.
+    fn output(&mut self) -> Result<Output, String> {
+        Ok(Output {
+            value: u64::from_le_bytes(self.array()?),
+            rseed: self.array()?,
+            payload: OpaquePayloadHash::from_bytes(self.take(32)?).expect("took 32 bytes"),
+            memo: self.memo()?,
+            to: match self.byte()? {
+                TO_CHANGE => To::Change,
+                TO_ADDRESS => {
+                    let text = String::from_utf8(self.bytes()?.to_vec());
+                    To::Address(text.map_err(|_| "an address isn't text")?)
+                }
+                TO_PADDING => To::Padding(self.address()?),
+                tag => return Err(format!("unknown recipient type {tag}")),
+            },
+        })
     }
 
     /// The next memo, which the wallet sends without the zeros that pad it.
@@ -290,10 +283,17 @@ impl<'a> Reader<'a> {
         if count == 0 {
             return Err("a transaction needs a JoinSplit".into());
         }
+        let (kind, sizes) = if key_switch {
+            ("key switch", KEY_SWITCH_SIZES)
+        } else {
+            ("payment", PAYMENT_SIZES)
+        };
         (0..count)
             .map(|_| {
-                let (inputs, outputs) = (self.byte()?.into(), self.byte()?.into());
-                let (inputs, outputs) = joinsplit_size(inputs, outputs, key_switch)?;
+                let (inputs, outputs) = (self.byte()?, self.byte()?);
+                if !sizes.contains(&(inputs, outputs)) {
+                    return Err(format!("a {kind} has no {inputs}x{outputs} JoinSplit"));
+                }
                 Ok(Notes {
                     inputs: (0..inputs)
                         .map(|_| self.note(NoteVersion::V3))
@@ -337,50 +337,48 @@ pub(crate) mod tests {
     pub(crate) fn encode(request: &Request) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         out.push(VERSION);
-        match request {
-            Request::Export => out.push(EXPORT_REQUEST),
-            Request::KeySwitch {
-                transaction,
-                notes,
-                orchard,
-            } => {
-                out.push(KEY_SWITCH_REQUEST);
-                put_transaction(&mut out, transaction, notes);
-                out.push(orchard.len() as u8);
-                for note in orchard.as_flattened() {
-                    put_note(&mut out, note);
-                }
-            }
-            Request::Payment { transaction, notes } => {
-                out.push(PAYMENT_REQUEST);
-                put_transaction(&mut out, transaction, notes);
-            }
-        }
-        out
-    }
-
-    /// Writes the transaction, then the count and each JoinSplit's sizes and notes.
-    fn put_transaction(out: &mut Vec<u8>, transaction: &[u8], notes: &[Notes]) {
-        put_bytes(out, transaction);
-        out.push(notes.len() as u8);
-        for notes in notes {
+        out.push(match request.orchard {
+            Some(_) => KEY_SWITCH_REQUEST,
+            None => PAYMENT_REQUEST,
+        });
+        out.extend(CONSENSUS_BRANCH_ID.to_le_bytes());
+        out.extend(request.expiry_height.to_le_bytes());
+        out.extend(request.fee.to_le_bytes());
+        out.push(request.sighash.is_some().into());
+        out.extend(request.sighash.iter().flatten());
+        out.push(request.joinsplits.len() as u8);
+        for notes in &request.joinsplits {
             out.push(notes.inputs.len() as u8);
             out.push(notes.outputs.len() as u8);
             for note in &notes.inputs {
-                put_note(out, note);
+                put_note(&mut out, note);
             }
-            for (address, value, rseed, memo, entered) in &notes.outputs {
-                out.extend_from_slice(&address.to_raw_address_bytes());
-                out.extend_from_slice(&value.to_le_bytes());
-                out.extend_from_slice(rseed);
-                let len = memo
-                    .iter()
-                    .rposition(|&byte| byte != 0)
-                    .map_or(0, |at| at + 1);
-                put_bytes(out, &memo[..len]);
-                put_bytes(out, entered.as_bytes());
+            for output in &notes.outputs {
+                out.extend(output.value.to_le_bytes());
+                out.extend(output.rseed);
+                out.extend(output.payload.as_bytes());
+                let last = output.memo.iter().rposition(|&byte| byte != 0);
+                put_bytes(&mut out, &output.memo[..last.map_or(0, |at| at + 1)]);
+                match &output.to {
+                    To::Change => out.push(TO_CHANGE),
+                    To::Address(text) => {
+                        out.push(TO_ADDRESS);
+                        put_bytes(&mut out, text.as_bytes());
+                    }
+                    To::Padding(receiver) => {
+                        out.push(TO_PADDING);
+                        out.extend(receiver.to_raw_address_bytes());
+                    }
+                }
             }
         }
+        if let Some(orchard) = &request.orchard {
+            out.push(orchard.len() as u8);
+            for note in orchard.as_flattened() {
+                put_note(&mut out, note);
+            }
+        }
+        out
     }
 
     /// Writes a full note.
@@ -391,33 +389,26 @@ pub(crate) mod tests {
         out.extend_from_slice(note.rseed().as_bytes());
     }
 
-    /// The export request is the header and its type, and anything after a request is
-    /// refused, as are other versions, unknown types and a payment without JoinSplits.
+    /// Other versions, unknown types, other branches, a transaction without JoinSplits and
+    /// payloads that are cut short are refused.
     #[test]
     fn decodes_only_whole_requests() {
-        let export = encode(&Request::Export);
-        assert_eq!(export, b"HWKS\x0e\x01");
-        assert!(matches!(Request::decode(&export), Ok(Request::Export)));
-
-        let mut trailing = export.clone();
-        trailing.push(0);
-        let mut version = export.clone();
-        version[4] = 11;
-        let empty_payment = encode(&Request::Payment {
-            transaction: Vec::new(),
-            notes: Vec::new(),
-        });
-        assert_eq!(
-            Request::decode(&version).err().as_deref(),
-            Some("not a version 14 key switch payload")
-        );
-        for bad in [
-            &trailing[..],
-            b"HWKS\x0e\x03",
-            &export[..5],
-            &empty_payment[..],
+        let start = b"HWKS\x0f\x03\x21\x4c\x9f\x3d";
+        let empty = [&start[..], &[0; 14]].concat();
+        let with = |at: usize, byte| {
+            let mut other = empty.clone();
+            other[at] = byte;
+            other
+        };
+        for (request, why) in [
+            (empty.clone(), "a transaction needs a JoinSplit"),
+            (with(4, 14), "not a version 15 key switch payload"),
+            (with(5, 4), "unknown request type 4"),
+            (with(6, 0), "the transaction isn't on NU9's branch"),
+            (with(22, 2), "invalid SigHash"),
+            (start[..5].to_vec(), "payload is truncated"),
         ] {
-            assert!(Request::decode(bad).is_err());
+            assert_eq!(Request::decode(&request).err().as_deref(), Some(why));
         }
     }
 
@@ -427,7 +418,11 @@ pub(crate) mod tests {
         let read = |len| {
             let mut field = Vec::new();
             put_bytes(&mut field, &vec![b'a'; len]);
-            Reader::over(&field).memo()
+            Reader {
+                bytes: &field,
+                at: 0,
+            }
+            .memo()
         };
         let padded = [&[b'a'; 511][..], &[0]].concat();
         assert_eq!(read(511).unwrap()[..], padded);

@@ -11,9 +11,10 @@
 //! the seed ([`Record`]). Unlock and each payment read that record back and check its MAC
 //! before using it. A record that fails is rebuilt from the seed and never used.
 //!
-//! A payment request carries each JoinSplit's full notes ([`wire`]). The device rebuilds the
-//! transaction from them, shows what it spends and where its value goes, and signs the
-//! SigHash it computed itself, with the range of inputs it checked ([`review`]).
+//! A request carries each JoinSplit's full notes and who the new ones are for ([`wire`]). The
+//! device builds the transaction from them, shows what it spends and where its value goes, and
+//! approves the SigHash it computed itself ([`review`]). A wallet that doesn't have the
+//! device's keys yet gets them with the answer to a key switch, and builds the same transaction.
 
 #![no_std]
 
