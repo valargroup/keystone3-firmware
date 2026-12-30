@@ -31,7 +31,8 @@ pub struct DisplayPczt {
     pub bonsai_network: PtrString,
     /// Set, in place of a payment, for a Bonsai key request.
     pub bonsai_keys: PtrString,
-    /// What a hardware wallet's key switch keeps in the wallet. Null for anything else.
+    /// What a hardware wallet's key switch moves to the wallet's own new keys, which can be
+    /// less than its balance. Null for anything else.
     pub kept_value: PtrString,
     /// The transaction is for Testnet. Set by the cypherpunk parse FFIs.
     pub testnet: bool,

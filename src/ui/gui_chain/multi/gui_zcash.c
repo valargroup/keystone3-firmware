@@ -119,7 +119,7 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
         last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
     }
     if (data->kept_value != NULL) {
-        last_view = CreateTransactionItemView(container, _("Kept in this wallet"), data->kept_value, last_view);
+        last_view = CreateTransactionItemView(container, _("Moved to new keys"), data->kept_value, last_view);
     }
     last_view = CreateTransactionItemView(container, _("Fee"), data->fee_value, last_view);
 
