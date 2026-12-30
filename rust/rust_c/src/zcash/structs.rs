@@ -21,6 +21,7 @@ pub struct DisplayPczt {
     pub transparent: Ptr<DisplayTransparent>,
     pub orchard: Ptr<DisplayOrchard>,
     pub ironwood: Ptr<DisplayOrchard>,
+    /// Empty for a hardware wallet's key switch that pays no one.
     pub total_transfer_value: PtrString,
     pub fee_value: PtrString,
     pub has_sapling: bool,
