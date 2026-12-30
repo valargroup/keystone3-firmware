@@ -16,4 +16,4 @@ orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", features = 
 
 # The source `rust/Cargo.toml` takes orchard from.
 [patch.crates-io]
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
