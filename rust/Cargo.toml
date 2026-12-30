@@ -143,9 +143,9 @@ zcash_protocol = { git = "https://github.com/valargroup/librustzcash.git", rev =
 zcash_transparent = { git = "https://github.com/valargroup/librustzcash.git", rev = "a134d69c2f1a63fd845dc3e0b49ed60ce9569caa" }
 # The hardware wallet key switch's types and the device's key switch prover. The Vizor key
 # switch demo and its node must pin the same Common commit.
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
-zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "58530c030c9015c6c52200d1ded110993e3af246" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
+zakura-pasta-curves = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
 # Bonsai Lite on blake2 0.10, since bip32 holds digest at 0.11.0-pre.9.
 zpq-blake2-144 = { git = "https://github.com/valargroup/bonsai.git", rev = "b6c0752b90f098530255659cfb41312d88bd67d4" }
 # The Bonsai and hardware wallet keys in the zcash-accounts export, until a release has them.
