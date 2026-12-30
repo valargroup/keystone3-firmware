@@ -1,6 +1,7 @@
-//! The hardware wallet key switch's Bonsai key. At unlock the device checks the key's stored
-//! record against its seed and keeps the values it hands the phone at pairing. When the
-//! record is missing or fails its MAC the device builds a new one and stores it.
+//! The hardware wallet key switch's Bonsai key. The device stores the key's record and an
+//! encrypted copy of the values it hands the phone at pairing. Unlock reads that copy, and
+//! signing checks the record against the seed. When the record is missing or fails its MAC the
+//! device builds a new one and stores it.
 //!
 //! Its requests travel in a `zcash-pczt` UR, so they use the cypherpunk Zcash review and
 //! signing screens. The check, parse and sign calls hand a payload that starts with
@@ -33,8 +34,8 @@ mod prover;
 
 #[cfg(not(test))]
 unsafe extern "C" {
-    /// The public key then `s` of the current account's key, or null when unlock didn't open
-    /// its record.
+    /// The public key then `s` of the current account's key, or null when unlock didn't load
+    /// them.
     fn GetCurrentAccountZcashHwKeyPairing() -> *const u8;
     /// Reads the current account's stored record. Returns 0, or nonzero when it can't.
     fn ReadCurrentZcashHwKeyRecord(record: *mut u8, len: u32) -> i32;
@@ -118,7 +119,7 @@ pub(super) fn handles(data: &[u8]) -> bool {
 }
 
 /// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
-/// without the seed. Only account 0 has the key, and only once unlock opened its record.
+/// without the seed. Only account 0 has the key, and only once unlock loaded it.
 /// Requests come by QR only: over USB the device signs on a task with a smaller stack than
 /// the signer needs. Refuses a review that the screen can't lay out in full, such as one
 /// with a memo of 300 line feeds. The device signs only what passed this.
@@ -327,13 +328,13 @@ pub(super) fn sign(
     read_record(&mut stored);
     let answer = review::answer(&secrets, &stored, data, prover::prove);
     if let Some(rebuilt) = answer.rebuilt {
-        // A failed write only costs the next unlock a rebuild.
+        // A failed write only costs the next signature a rebuild.
         write_record(&rebuilt.bytes);
     }
     answer.response.map_err(refused)
 }
 
-/// The public key then `s` of the current account's key, once unlock opened its record. `None`
+/// The public key then `s` of the current account's key, once unlock loaded them. `None`
 /// for a passphrase wallet.
 fn pairing() -> Option<[u8; PAIRING_BYTES]> {
     #[cfg(not(test))]

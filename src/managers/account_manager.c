@@ -1045,7 +1045,7 @@ int32_t SetupZcashCache(uint8_t accountIndex, const char* password,
         }
 #ifdef FEATURE_ZCASH_HW_KEY
         // Without the key the device only refuses key switch requests and payments that need it.
-        if (LoadCurrentZcashHwKey(accountIndex, password) != SUCCESS_CODE) {
+        if (LoadCurrentZcashHwKey(accountIndex, password, cacheKey) != SUCCESS_CODE) {
             printf("zcash hw key load failed\r\n");
         }
 #endif
