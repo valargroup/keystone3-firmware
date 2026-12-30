@@ -276,11 +276,12 @@ pub(super) fn display(
         .collect();
     let (sent, kept) =
         totals(&review.outputs).ok_or_else(|| refused("the transaction's outputs overflow"))?;
+    let pays = review.outputs.iter().any(|output| output.address.is_some());
     let mut display = DisplayPczt::from(&ParsedPczt::new(
         None,
         orchard,
         Some(ParsedOrchard::new(spent(&review.inputs), to)),
-        zec(sent),
+        if pays { zec(sent) } else { String::new() },
         zec(review.fee),
         false,
     ));

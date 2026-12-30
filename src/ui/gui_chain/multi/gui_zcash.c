@@ -115,7 +115,9 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
         last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }
 
-    last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
+    if (strlen(data->total_transfer_value) > 0) {
+        last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
+    }
     if (data->kept_value != NULL) {
         last_view = CreateTransactionItemView(container, _("Kept in this wallet"), data->kept_value, last_view);
     }
