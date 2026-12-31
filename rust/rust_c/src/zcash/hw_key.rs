@@ -378,6 +378,23 @@ pub(super) fn display(
     checked: &[u8; 32],
     network: Network,
 ) -> Result<DisplayPczt, ZcashError> {
+    if app_zcash::vote::handles(data) {
+        let vote = app_zcash::vote::check(data, network, 0, false)?;
+        if &vote.fingerprint != checked {
+            return Err(refused("Voting delegation changed after review"));
+        }
+        let mut display = DisplayPczt::from(&ParsedPczt::new(
+            None,
+            None,
+            None,
+            String::new(),
+            String::new(),
+            false,
+        ));
+        display.vote_round = convert_c_char(hex::encode(vote.round));
+        display.vote_authority = convert_c_char(hex::encode(vote.authority));
+        return Ok(display);
+    }
     let review = check(data, ufvk, vault_key, 0, false, network)?;
     if review.sighash != *checked {
         return Err(refused("the transaction isn't the one that was checked"));
@@ -436,6 +453,11 @@ pub(super) fn sign(
     over_usb: bool,
     network: Network,
 ) -> Result<Vec<u8>, ZcashError> {
+    if app_zcash::vote::handles(data) {
+        return app_zcash::vote::check(data, network, account, over_usb)?
+            .sign(checked, seed)
+            .map(|sig| sig.to_vec());
+    }
     if over_usb || account != 0 {
         return Err(refused(
             "only Zcash account 0 answers hardware wallet key requests",
@@ -704,5 +726,38 @@ mod tests {
         assert_eq!(total(outputs.iter(), true), Some(300));
         let overflows = [output(u64::MAX, None), output(1, None)];
         assert_eq!(total(overflows.iter(), false), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn voting_review_and_signature_bind_the_same_qr() {
+    let network = Network::TestNetwork;
+    let mut data = [1u8; 140];
+    data[..4].copy_from_slice(b"ZV01");
+    data[4..8].copy_from_slice(&1u32.to_le_bytes());
+    data[8..12].fill(0);
+    let checked = app_zcash::vote::check(&data, network, 0, false)
+        .unwrap()
+        .fingerprint;
+    let shown = display(&data, "", None, &checked, network).unwrap();
+    assert!(shown.ironwood.is_null());
+    assert!(!shown.vote_round.is_null());
+    assert!(!shown.vote_authority.is_null());
+    let seed = [7; 64];
+    assert_eq!(
+        sign(&data, &checked, 0, &seed, false, network)
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(sign(&data, &checked, 1, &seed, false, network).is_err());
+    assert!(sign(&data, &checked, 0, &seed, true, network).is_err());
+    assert!(sign(&data, &checked, 0, &seed, false, Network::MainNetwork).is_err());
+    for offset in [12, 44, 76, 108] {
+        let mut changed = data;
+        changed[offset] ^= 1;
+        assert!(display(&changed, "", None, &checked, network).is_err());
+        assert!(sign(&changed, &checked, 0, &seed, false, network).is_err());
     }
 }
