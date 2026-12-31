@@ -17,9 +17,9 @@ fn invalid() -> ZcashError {
 }
 
 pub struct Vote {
-    pub round: [u8; 32],
-    pub authority: [u8; 32],
-    pub fingerprint: [u8; 32],
+    round: [u8; 32],
+    authority: [u8; 32],
+    fingerprint: [u8; 32],
     digest: [u8; 32],
     alpha: Fq,
     coin: u32,
@@ -51,6 +51,17 @@ pub fn check(data: &[u8], network: Network, account: u32, usb: bool) -> Result<V
 }
 
 impl Vote {
+    /// Identifiers to show from the exact request that was checked.
+    pub fn round(&self) -> &[u8; 32] {
+        &self.round
+    }
+    pub fn authority(&self) -> &[u8; 32] {
+        &self.authority
+    }
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
     /// Recheck the complete request against the one approved by the user.
     pub fn sign(self, reviewed: &[u8; 32], seed: &[u8]) -> Result<[u8; 64], ZcashError> {
         if reviewed != &self.fingerprint {

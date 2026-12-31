@@ -183,7 +183,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
         let vault_key = recover_vault_key(vault_key);
         let vault_key = vault_key.as_deref();
         let fingerprint = if app_zcash::vote::handles(&data) {
-            app_zcash::vote::check(&data, network, account_index, over_usb).map(|v| v.fingerprint)
+            app_zcash::vote::check(&data, network, account_index, over_usb).map(|v| v.fingerprint())
         } else {
             hw_key::check(&data, ufvk, vault_key, account_index, over_usb, network)
                 .map(|v| v.sighash)

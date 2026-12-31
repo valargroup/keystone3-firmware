@@ -380,7 +380,7 @@ pub(super) fn display(
 ) -> Result<DisplayPczt, ZcashError> {
     if app_zcash::vote::handles(data) {
         let vote = app_zcash::vote::check(data, network, 0, false)?;
-        if &vote.fingerprint != checked {
+        if &vote.fingerprint() != checked {
             return Err(refused("Voting delegation changed after review"));
         }
         let mut display = DisplayPczt::from(&ParsedPczt::new(
@@ -391,8 +391,8 @@ pub(super) fn display(
             String::new(),
             false,
         ));
-        display.vote_round = convert_c_char(hex::encode(vote.round));
-        display.vote_authority = convert_c_char(hex::encode(vote.authority));
+        display.vote_round = convert_c_char(hex::encode(vote.round()));
+        display.vote_authority = convert_c_char(hex::encode(vote.authority()));
         return Ok(display);
     }
     let review = check(data, ufvk, vault_key, 0, false, network)?;
@@ -739,7 +739,10 @@ fn voting_review_and_signature_bind_the_same_qr() {
     data[8..12].fill(0);
     let checked = app_zcash::vote::check(&data, network, 0, false)
         .unwrap()
-        .fingerprint;
+        .fingerprint();
+    let request = app_zcash::vote::check(&data, network, 0, false).unwrap();
+    assert_eq!(request.round(), &data[44..76]);
+    assert_eq!(request.authority(), &data[76..108]);
     let shown = display(&data, "", None, &checked, network).unwrap();
     assert!(shown.ironwood.is_null());
     assert!(!shown.vote_round.is_null());
