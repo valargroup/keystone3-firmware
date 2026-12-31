@@ -29,6 +29,14 @@ impl Drop for Secrets {
 }
 
 impl Secrets {
+    /// Reconstruct the switched receiver from the device seed for voting.
+    pub fn switched_viewing_key(&self) -> Option<[u8; 96]> {
+        let (record, _) = crate::Record::create(self);
+        let fvk = orchard::keys::FullViewingKey::from(self.spending_key());
+        orchard::hardware_wallet::bonsai_viewing_key(&fvk, record.public_key())
+            .map(|v| v.to_bytes())
+    }
+
     /// Derives the spending key of account 0 on `network`, the one the device exports, from
     /// `seed`, a ZIP 32 seed of 32 to 252 bytes.
     pub fn from_seed(seed: &[u8], network: NetworkType) -> Result<Self, String> {

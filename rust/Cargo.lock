@@ -525,6 +525,7 @@ dependencies = [
  "bitcoin",
  "bitvec",
  "blake2b_simd",
+ "halo2_poseidon",
  "hex",
  "incrementalmerkletree 0.9.0",
  "keystore",
