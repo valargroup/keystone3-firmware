@@ -35,6 +35,8 @@ const PAYMENT_RESPONSE: u8 = 4;
 const TO_CHANGE: u8 = 0;
 const TO_ADDRESS: u8 = 1;
 const TO_PADDING: u8 = 2;
+const TO_HYBRID_ADDRESS: u8 = 3;
+const TO_HYBRID_CHANGE: u8 = 4;
 
 /// Which of the wallet's keys a transparent coin is at, by the byte before its index.
 const TRANSPARENT: u8 = 0;
@@ -64,6 +66,9 @@ pub struct Output {
     pub memo: Memo,
     /// Who gets it.
     pub to: To,
+    /// The key that encrypts it, if the address in `to` is a hybrid one, or the wallet's change
+    /// goes to its hybrid change address. The device can't derive that key.
+    pub note_key: Option<[u8; 32]>,
 }
 
 /// Who gets an output.
@@ -323,17 +328,25 @@ impl<'a> Reader<'a> {
 
     /// The next output.
     fn output(&mut self) -> Result<Output, String> {
+        let value = u64::from_le_bytes(self.array()?);
+        let rseed = self.array()?;
+        let payload = OpaquePayloadHash::from_bytes(self.take(32)?).expect("took 32 bytes");
+        let memo = self.memo()?;
+        let tag = self.byte()?;
+        let to = match tag {
+            TO_CHANGE | TO_HYBRID_CHANGE => To::Change,
+            TO_ADDRESS | TO_HYBRID_ADDRESS => To::Address(self.text()?),
+            TO_PADDING => To::Padding(self.address()?),
+            tag => return Err(format!("unknown recipient type {tag}")),
+        };
+        let hybrid = matches!(tag, TO_HYBRID_ADDRESS | TO_HYBRID_CHANGE);
         Ok(Output {
-            value: u64::from_le_bytes(self.array()?),
-            rseed: self.array()?,
-            payload: OpaquePayloadHash::from_bytes(self.take(32)?).expect("took 32 bytes"),
-            memo: self.memo()?,
-            to: match self.byte()? {
-                TO_CHANGE => To::Change,
-                TO_ADDRESS => To::Address(self.text()?),
-                TO_PADDING => To::Padding(self.address()?),
-                tag => return Err(format!("unknown recipient type {tag}")),
-            },
+            value,
+            rseed,
+            payload,
+            memo,
+            to,
+            note_key: hybrid.then(|| self.array()).transpose()?,
         })
     }
 
@@ -479,10 +492,15 @@ pub(crate) mod tests {
                 out.extend(output.payload.as_bytes());
                 let last = output.memo.iter().rposition(|&byte| byte != 0);
                 put_bytes(&mut out, &output.memo[..last.map_or(0, |at| at + 1)]);
+                let hybrid = output.note_key.is_some();
                 match &output.to {
-                    To::Change => out.push(TO_CHANGE),
+                    To::Change => out.push(if hybrid { TO_HYBRID_CHANGE } else { TO_CHANGE }),
                     To::Address(text) => {
-                        out.push(TO_ADDRESS);
+                        out.push(if hybrid {
+                            TO_HYBRID_ADDRESS
+                        } else {
+                            TO_ADDRESS
+                        });
                         put_bytes(&mut out, text.as_bytes());
                     }
                     To::Padding(receiver) => {
@@ -490,6 +508,7 @@ pub(crate) mod tests {
                         out.extend(receiver.to_raw_address_bytes());
                     }
                 }
+                out.extend(output.note_key.iter().flatten());
             }
         }
         if let Some(orchard) = &request.orchard {

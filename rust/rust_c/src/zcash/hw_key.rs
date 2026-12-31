@@ -598,9 +598,9 @@ mod tests {
         }
     }
 
-    /// The screen lays out a transaction with a full memo to each of two recipients, a key switch of
-    /// 40 notes and coins from 40 transparent addresses. A memo of 300 line feeds is refused, and
-    /// so are 24 recipients.
+    /// The screen lays out a transaction with a full memo to each of two recipients or to a hybrid
+    /// address, a key switch of 40 notes and coins from 40 transparent addresses. A memo of 300
+    /// line feeds is refused, and so are 38 recipients.
     #[test]
     fn bounds_the_review() {
         let height = |notes: (usize, usize), outputs: &[ReviewedOutput]| {
@@ -611,8 +611,12 @@ mod tests {
         assert!(height((0, 2), &[output(1, Some(&words)), output(1, Some(&words))]) <= MAX_HEIGHT);
         assert!(height((20, 20), &[output(1, None), output(1, None)]) <= MAX_HEIGHT);
         assert!(height((0, 2), &[output(1, Some(&feeds))]) > MAX_HEIGHT);
-        let many: Vec<_> = (0..24).map(|_| output(1, None)).collect();
+        let many: Vec<_> = (0..38).map(|_| output(1, None)).collect();
         assert!(height((0, 2), &many) > MAX_HEIGHT);
+        let mut hybrid = output(1, Some(&words));
+        let bech32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(82);
+        hybrid.address = Some(bech32[..2_622].into());
+        assert!(height((0, 5), &[hybrid, output(1, None)]) <= MAX_HEIGHT);
         let address = "t".repeat(35);
         let coins = core::iter::repeat(address.as_str()).take(40);
         assert!(super::height(coins, 0, 2, &[output(1, None)]) <= MAX_HEIGHT);

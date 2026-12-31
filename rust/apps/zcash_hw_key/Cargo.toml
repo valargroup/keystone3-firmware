@@ -13,6 +13,9 @@ orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", default-fea
 zakura-pasta-curves = { version = "=8.0.0-alpha.10", default-features = false, features = ["uninline-portable"] }
 bonsai = { package = "zpq-blake2-144", version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 blake2b_simd = { workspace = true }
+# The releases that orchard encrypts notes with.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.10", default-features = false }
 hex = { workspace = true }
 subtle = { version = "2.6", default-features = false }
 zeroize = { workspace = true }

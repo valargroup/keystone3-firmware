@@ -13,7 +13,7 @@ use zcash_address::{
 };
 use zcash_protocol::consensus::NetworkType;
 
-use crate::{secrets::NETWORK, wire::CoinKey};
+use crate::{hybrid, secrets::NETWORK, wire::CoinKey};
 
 pub use transparent::pq::output::SIGNING_CONTEXT;
 
@@ -26,9 +26,6 @@ const SIGHASH_ALL: u8 = 1;
 
 /// The length of the script that spends an ordinary coin, which the fee counts.
 const P2PKH_SCRIPT_BYTES: usize = 107;
-
-/// The typecode of a unified address's hybrid shielded receiver.
-const HYBRID_RECEIVER: u32 = 5;
 
 /// The public keys of the wallet's transparent coins, or `None` for one that the device can't
 /// tell.
@@ -154,7 +151,7 @@ impl TryFromAddress for Lock {
                 unified::Uitem::Data(
                     unified::Receiver::Orchard(_)
                     | unified::Receiver::Unknown {
-                        typecode: HYBRID_RECEIVER,
+                        typecode: hybrid::TYPECODE,
                         ..
                     },
                 ) => return refused("a transparent output pays a shielded address"),

@@ -12,15 +12,17 @@
 //! before using it. A record that fails is rebuilt from the seed and never used.
 //!
 //! A request carries each JoinSplit's full notes and who the new ones are for ([`wire`]), and the
-//! transparent coins that a payment spends or makes ([`coins`]). The device builds the transaction from them, shows what it spends and where its value goes, and
-//! approves the SigHash it computed itself ([`review`]). A wallet that doesn't have the
-//! device's keys yet gets them with the answer to a key switch, and builds the same transaction.
+//! transparent coins that a payment spends or makes ([`coins`]). The device builds the transaction
+//! from them, shows what it spends and where its value goes, and approves the SigHash it computed
+//! itself ([`review`]). A wallet that doesn't have the device's keys yet gets them with the answer
+//! to a key switch, and builds the same transaction.
 
 #![no_std]
 
 extern crate alloc;
 
 pub mod coins;
+mod hybrid;
 mod record;
 pub mod review;
 mod secrets;

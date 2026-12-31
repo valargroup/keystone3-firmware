@@ -18,6 +18,7 @@ use zcash_address::unified::{self, Container, Encoding};
 
 use crate::{
     coins::{self, CoinKeys, CoinSigner, Lock},
+    hybrid,
     secrets::NETWORK,
     signing_key,
     tx::{Coins, JoinSplit, MadeCoin, OrchardSpend, SpentCoin, Transaction, EMPTY_MEMO},
@@ -264,9 +265,9 @@ pub struct Answer {
 
 /// Checks `request` again with the keys from `secrets`, `coin_signer` and the record in `stored`,
 /// and approves its transaction: with the authorization proof from `prove` for a key switch, or a
-/// signature for a payment and for each transparent coin that it spends. Refuses any transaction but the one with the SigHash `reviewed`,
-/// which the user saw. The Bonsai key is restored from the record, or rebuilt when the record
-/// fails, for this answer only.
+/// signature for a payment and for each transparent coin that it spends. Refuses any transaction
+/// but the one with the SigHash `reviewed`, which the user saw. The Bonsai key is restored from the
+/// record, or rebuilt when the record fails, for this answer only.
 ///
 /// `prove` makes orchard's key switch authorization proof for `sk`, `extra` and `r`, signing
 /// the SigHash, as `KeySwitchAuthKey::prove` does.
@@ -344,7 +345,7 @@ fn recipient(keys: &Keys, output: &Output) -> Result<Address, String> {
     }
     match &output.to {
         To::Change => Ok(keys.new.address_at(0u32, Scope::Internal)),
-        To::Address(text) => entered(text),
+        To::Address(text) => entered(text, output.note_key.is_some()),
         To::Padding(_) if output.value != 0 => Err("padding can't have a value".into()),
         To::Padding(address) => Ok(*address),
     }
@@ -352,8 +353,8 @@ fn recipient(keys: &Keys, output: &Output) -> Result<Address, String> {
 
 /// The receiver that a payment to `text` goes to. The screen shows `text` as it is, so that the
 /// user can compare it with the address that they entered. Refuses one that expires, or that
-/// isn't a unified address on [`NETWORK`] with an Orchard receiver.
-fn entered(text: &str) -> Result<Address, String> {
+/// isn't a unified address on [`NETWORK`] with an Orchard receiver, or a `hybrid` one.
+fn entered(text: &str, hybrid: bool) -> Result<Address, String> {
     let (network, _, address) =
         unified::Address::decode(text).map_err(|_| "an output pays an invalid unified address")?;
     if network != NETWORK {
@@ -362,6 +363,10 @@ fn entered(text: &str) -> Result<Address, String> {
     // ZIP 316: such an item changes when the address may be paid, and this can't check it.
     if (address.metadata_items().iter()).any(|item| item.typecode().is_must_understand()) {
         return Err("addresses that expire aren't supported".into());
+    }
+    if hybrid {
+        let receiver = hybrid::receiver(address.items_as_parsed());
+        return receiver.ok_or_else(|| "an output isn't encrypted as its address asks".into());
     }
     let receiver = address
         .items_as_parsed()
@@ -413,7 +418,7 @@ mod tests {
     use bitcoin::secp256k1::{ecdsa::Signature, Message, PublicKey, Secp256k1, SecretKey};
     use orchard::{
         bundle::{
-            commitments::hash_ironwood_opaque_payload,
+            commitments::{hash_ironwood_opaque_payload, OpaquePayloadHash},
             opaque_payloads::{OpaquePayload, OPAQUE_PAYLOAD_LEN},
         },
         hardware_wallet::KEY_SWITCH_INPUTS,
@@ -574,6 +579,7 @@ mod tests {
                 payload: hash_ironwood_opaque_payload(&payload),
                 memo: memo(text),
                 to,
+                note_key: None,
             }
         });
         Notes {
@@ -732,6 +738,78 @@ mod tests {
                 (address, output.value, output.mine, memo)
             });
             assert_eq!(shown.collect::<Vec<_>>(), outputs);
+        }
+    }
+
+    /// The Mainnet hybrid address of `recipient` with this scheme, and an ML-KEM key of zeros.
+    fn hybrid_address(recipient: &Address, scheme: u8) -> String {
+        let mut data = recipient.to_raw_address_bytes().to_vec();
+        data.push(scheme);
+        data.resize(1_613, 0);
+        let typecode = hybrid::TYPECODE;
+        let receiver = unified::Uitem::Data(unified::Receiver::Unknown { typecode, data });
+        // This version of the crate doesn't know that such a receiver is shielded.
+        let prefix = unified::R2AddressPrefix::ShieldedOnly;
+        unified::Address::from_decoded_r2_items(prefix, vec![receiver])
+            .unwrap()
+            .encode(&NetworkType::Main)
+    }
+
+    /// Pays wallet 9 at its hybrid address, with the note keys and the payload hashes that the
+    /// wallet library's sample has.
+    fn hybrid_payment() -> Request {
+        let to = To::Address(hybrid_address(&theirs(), 0));
+        let outputs = vec![(to, 50_000, &b"Lunch"[..]), (To::Change, 50_000, b"\xf6")];
+        let mut notes = notes(spent(&new_fvk(), 2), outputs);
+        let hosts = [
+            [
+                "813e0cded3feffd82b5e7ad6927d8de2238f10c860618141fb7ae66982b16938",
+                "473bb3f199ec2026070a4d58edf40d1c78c27479eee80ef8b97f73248632e468",
+            ],
+            [
+                "7ff74090f78fab8e9e7fdbc014f6e3cb5e13ebde1d7e57c1621c805be8745753",
+                "b93e0d29fe5bd8eb02cb8f1abdcd8d3022eebfb9a95a9f022fe295585333e634",
+            ],
+        ];
+        for (output, host) in notes.outputs.iter_mut().zip(hosts) {
+            let [key, payload] = host.map(|bytes| hex::decode(bytes).unwrap());
+            output.note_key = Some(key.try_into().unwrap());
+            output.payload = OpaquePayloadHash::from_bytes(&payload).unwrap();
+        }
+        request(vec![notes], None)
+    }
+
+    /// Like [`requests_match_the_wallet`], for a payment to a hybrid address, whose
+    /// `hybrid_addresses_match_the_firmware` in the wallet library has the same sample. The device
+    /// shows the address as it is, and pays it only as it asks.
+    #[test]
+    fn hybrid_addresses_match_the_wallet() {
+        let mut request = hybrid_payment();
+        let review = reviewed(&request).unwrap();
+        request.sighash = Some(review.sighash);
+        let built = [digest(&encode(&request)), hex::encode(review.sighash)];
+        assert_eq!(
+            built,
+            [
+                "85c631769ccd572cdd1b597c6f60d68c6d43af3bfafeb13a8a261a01341f865e",
+                "f3c79f7adc2f887739aa78f574c75c10fe523ce5ec19e08513e4c02ba5d2f39e"
+            ]
+        );
+        let address = hybrid_address(&theirs(), 0);
+        let shown = review.outputs.iter();
+        let shown = shown.map(|output| (output.address.as_ref(), output.value, output.change));
+        let expected = [(Some(&address), 50_000, false), (None, 50_000, true)];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
+
+        let differently = "an output isn't encrypted as its address asks";
+        let without = "an output pays an address without an Ironwood receiver";
+        let mut plain = hybrid_payment();
+        plain.joinsplits[0].outputs[0].note_key = None;
+        assert_eq!(refusal(&plain).as_deref(), Some(without));
+        for to in [entered(), To::Address(hybrid_address(&theirs(), 1))] {
+            let mut other = hybrid_payment();
+            other.joinsplits[0].outputs[0].to = to;
+            assert_eq!(refusal(&other).as_deref(), Some(differently));
         }
     }
 

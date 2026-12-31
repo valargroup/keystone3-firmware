@@ -14,7 +14,7 @@ use orchard::{
         JoinSplitNotes, OrchardRecoveryNotes, KEY_SWITCH_INPUTS, KEY_SWITCH_ORCHARD_INPUTS,
         KEY_SWITCH_OUTPUTS,
     },
-    keys::{FullViewingKey, OutgoingViewingKey, Scope},
+    keys::{FullViewingKey, Scope},
     note_encryption::JoinSplitOutput,
     value::NoteValue,
     Address, Note,
@@ -22,6 +22,7 @@ use orchard::{
 
 use crate::{
     coins::Lock,
+    hybrid,
     wire::{self, Notes, OrchardNotes, To},
 };
 
@@ -53,25 +54,34 @@ pub(crate) const EMPTY_MEMO: [u8; 512] = {
 
 /// An output note as it goes on chain: its commitment, and the note encrypted to its
 /// recipient as an Ironwood (V3) note plaintext and to its sender.
-struct Output {
-    cmx: [u8; 32],
-    epk: [u8; 32],
+pub(crate) struct Output {
+    pub(crate) cmx: [u8; 32],
+    pub(crate) epk: [u8; 32],
     /// The encrypted note plaintext and memo, 580 bytes.
-    enc: Vec<u8>,
+    pub(crate) enc: Vec<u8>,
     /// What the sender needs to recover the note, encrypted to the sender, 80 bytes.
-    out: Vec<u8>,
-    payload: OpaquePayloadHash,
+    pub(crate) out: Vec<u8>,
+    pub(crate) payload: OpaquePayloadHash,
 }
 
 impl Output {
-    /// Encrypts `note` with the memo of what was `requested`, so that `ovk` recovers it. The
-    /// ephemeral key comes from the note's `rseed` (ZIP 212), so the device and the wallet get
-    /// the same bytes from the same full note and memo.
+    /// Encrypts `note` with the memo of what was `requested`, so that an outgoing key of `new`
+    /// recovers it. The ephemeral key comes from the note's `rseed` (ZIP 212), so the device and
+    /// the wallet get the same bytes from the same full note and memo.
     fn encrypt(
-        ovk: &OutgoingViewingKey,
+        new: &FullViewingKey,
         note: &Note,
         requested: &wire::Output,
     ) -> Result<Self, String> {
+        if let Some(key) = &requested.note_key {
+            let ovk = new.to_ovk(Scope::External);
+            let payload = requested.payload;
+            return Ok(hybrid::encrypt(&ovk, note, &requested.memo, key, payload));
+        }
+        let ovk = &new.to_ovk(match requested.to {
+            To::Change => Scope::Internal,
+            To::Address(_) | To::Padding(_) => Scope::External,
+        });
         let output = JoinSplitOutput::rebuild(ovk, *note, *requested.memo)
             .map_err(|_| "an output isn't an Ironwood note")?;
         Ok(Self {
@@ -97,7 +107,8 @@ impl JoinSplit {
     /// The JoinSplit that `notes` make, with each output going to the address at its place in
     /// `recipients`. Every note it spends must be under `fvk`. The internal outgoing key of
     /// `new`, which views the wallet's new addresses, recovers change and the external one the
-    /// other outputs. So the transaction is tied to the wallet's Bonsai key even without change.
+    /// other outputs, and all that have a hybrid address. So the transaction is tied to the
+    /// wallet's Bonsai key even without change.
     pub(crate) fn build(
         fvk: &FullViewingKey,
         new: &FullViewingKey,
@@ -139,13 +150,7 @@ impl JoinSplit {
                 .to_vec(),
             value_balance: built.value_balance(),
             outputs: made
-                .map(|(note, output)| {
-                    let sender = match output.to {
-                        To::Change => Scope::Internal,
-                        To::Address(_) | To::Padding(_) => Scope::External,
-                    };
-                    Output::encrypt(&new.to_ovk(sender), note, output)
-                })
+                .map(|(note, output)| Output::encrypt(new, note, output))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -538,7 +543,7 @@ fn sum(mut balances: impl Iterator<Item = i64>) -> Result<i64, &'static str> {
 }
 
 /// BLAKE2b-256 under `personal` over `parts`.
-fn hash(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn hash(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; 32] {
     let mut state = blake2b_simd::Params::new()
         .hash_length(32)
         .personal(personal)
