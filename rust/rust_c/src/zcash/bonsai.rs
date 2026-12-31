@@ -425,12 +425,14 @@ fn lines(text: &str) -> usize {
 
 /// The widest the review font draws `c`, in pixels, in any interface language. Every glyph,
 /// with kerning, and the placeholder for a missing one is at most 22 px, except the icons
-/// that the English font draws at U+1F00 to U+1F09.
+/// that the English font draws at U+1F00 to U+1F09. The characters of a Bech32 address are
+/// narrower.
 fn glyph_width(c: char) -> usize {
-    if ('\u{1F00}'..='\u{1F09}').contains(&c) {
-        103
-    } else {
-        22
+    match c {
+        '\u{1F00}'..='\u{1F09}' => 103,
+        'm' | 'w' => 19,
+        'a'..='z' | '0'..='9' => 12,
+        _ => 22,
     }
 }
 
@@ -781,7 +783,7 @@ mod tests {
         }
     }
 
-    /// The screen lays out a review of 33 Mainnet PQ coins, and refuses one more. A line
+    /// The screen lays out a review of 46 Mainnet PQ coins, and refuses one more. A line
     /// break in a label's text starts a line, so a memo of 300 of them is refused too.
     #[test]
     fn refuses_a_review_too_long_for_the_screen() {
@@ -808,8 +810,8 @@ mod tests {
             fee_zat: 10_000,
         };
         let coins = |count| (0..count).map(|_| coin(None)).collect();
-        assert!(height(&review(coins(33), vec![])) <= MAX_HEIGHT);
-        assert!(height(&review(coins(34), vec![])) > MAX_HEIGHT);
+        assert!(height(&review(coins(46), vec![])) <= MAX_HEIGHT);
+        assert!(height(&review(coins(47), vec![])) > MAX_HEIGHT);
         assert_eq!(lines("a\n\rb\n"), 4);
         let memo = |text: String| review(vec![], vec![coin(Some(text))]);
         assert!(height(&memo("a ".repeat(256))) <= MAX_HEIGHT);

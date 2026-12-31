@@ -136,6 +136,12 @@ pub unsafe extern "C" fn generate_zcash_transparent_address(
     }
 }
 
+/// The hex key of the vault, unless the device has none and `vault_key` is null.
+#[cfg(feature = "cypherpunk")]
+fn recover_vault_key(vault_key: PtrString) -> Option<String> {
+    (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) })
+}
+
 #[no_mangle]
 #[cfg(feature = "cypherpunk")]
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
@@ -143,6 +149,8 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     ufvk: PtrString,
     testnet_ufvk: PtrString,
     seed_fingerprint: PtrBytes,
+    vault_key: PtrString,
+    testnet_vault_key: PtrString,
     account_index: u32,
     disabled: bool,
     over_usb: bool,
@@ -168,11 +176,13 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     #[cfg(feature = "zcash-hw-key")]
     if hw_key::handles(&data) {
         // A request doesn't name its network, so while Testnet is on it's for that account.
-        let (network, ufvk) = match ufvks.testnet {
-            Some(ufvk) => (Network::TestNetwork, ufvk),
-            None => (Network::MainNetwork, ufvks.mainnet),
+        let (network, ufvk, vault_key) = match ufvks.testnet {
+            Some(ufvk) => (Network::TestNetwork, ufvk, testnet_vault_key),
+            None => (Network::MainNetwork, ufvks.mainnet, vault_key),
         };
-        return match hw_key::check(&data, ufvk, account_index, over_usb, network) {
+        let vault_key = recover_vault_key(vault_key);
+        let vault_key = vault_key.as_deref();
+        return match hw_key::check(&data, ufvk, vault_key, account_index, over_usb, network) {
             Ok(review) => {
                 let mut checked = ZcashCheckedPczt::new(data).with_network(network);
                 checked.hw_key_sighash = review.sighash;
@@ -253,6 +263,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     testnet_ufvk: PtrString,
     seed_fingerprint: PtrBytes,
     vault_key: PtrString,
+    testnet_vault_key: PtrString,
 ) -> Ptr<TransactionParseResult<DisplayPczt>> {
     if checked_pczt.is_null() {
         return TransactionParseResult::from(RustCError::InvalidData(
@@ -281,7 +292,12 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
     if hw_key::handles(bytes) {
-        return match hw_key::display(bytes, ufvk_text, &checked.hw_key_sighash, network) {
+        let vault_key = recover_vault_key(match network {
+            Network::MainNetwork => vault_key,
+            Network::TestNetwork => testnet_vault_key,
+        });
+        let (vault_key, checked_sighash) = (vault_key.as_deref(), &checked.hw_key_sighash);
+        return match hw_key::display(bytes, ufvk_text, vault_key, checked_sighash, network) {
             Ok(mut display) => {
                 display.testnet = checked.testnet;
                 TransactionParseResult::success(display.c_ptr()).c_ptr()
@@ -291,7 +307,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     }
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
-        let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
+        let vault_key = recover_vault_key(vault_key);
         return match bonsai::display(bytes, seed_fingerprint, 0, &ufvk_text, vault_key.as_deref()) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),

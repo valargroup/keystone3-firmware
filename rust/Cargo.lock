@@ -573,13 +573,18 @@ dependencies = [
 name = "app_zcash_hw_key"
 version = "0.1.0"
 dependencies = [
+ "app_zcash_bonsai",
+ "bitcoin",
  "blake2b_simd",
+ "chacha20poly1305 0.11.0",
  "hex",
  "subtle",
+ "zakura-address",
+ "zakura-note-encryption 8.0.0-alpha.10",
  "zakura-orchard 8.0.0-alpha.10",
  "zakura-pasta-curves 8.0.0-alpha.10",
- "zcash_address",
- "zcash_protocol",
+ "zakura-protocol",
+ "zakura-transparent",
  "zeroize",
  "zip32 0.2.1",
  "zpq-blake2-144",

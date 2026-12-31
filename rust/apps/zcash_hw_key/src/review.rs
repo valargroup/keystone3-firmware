@@ -4,7 +4,7 @@
 
 use alloc::{format, string::String, vec::Vec};
 
-use bonsai::{SigningKey, PUBLIC_KEY_BYTES};
+use bonsai::{SigningKey, PUBLIC_KEY_BYTES, SIGNATURE_BYTES};
 use orchard::{
     hardware_wallet::{
         bonsai_viewing_key, payment_message, KeyCommitment, KeyCommitmentExtra,
@@ -18,9 +18,10 @@ use zcash_address::unified::{self, Container, Encoding};
 use zcash_protocol::consensus::NetworkType;
 
 use crate::{
-    signing_key,
-    tx::{JoinSplit, OrchardSpend, Transaction, EMPTY_MEMO},
-    wire::{Output, Request, Response, To},
+    coins::{self, CoinKeys, CoinSigner, Lock},
+    hybrid, signing_key,
+    tx::{Coins, JoinSplit, MadeCoin, OrchardSpend, SpentCoin, Transaction, EMPTY_MEMO},
+    wire::{self, CoinKey, CoinTo, Output, Request, Response, To},
     Rebuilt, Secrets, PAIRING_BYTES,
 };
 
@@ -62,14 +63,22 @@ impl Keys {
     }
 }
 
+/// The longest answer. It leaves the device as an animated QR, so only its scan time bounds it. The
+/// signature of a vault's coin takes 7.9 KB, unless one is for them all.
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
 /// A transaction as the device shows it before it answers.
 pub struct Review {
+    /// The transparent coins it spends, all the wallet's: the total at each address.
+    pub coins: Vec<ReviewedCoins>,
     /// The value of each Ironwood note it spends, all the wallet's, but the zero-value ones.
     pub inputs: Vec<u64>,
     /// The same for the old Orchard notes that a key switch spends.
     pub orchard_inputs: Vec<u64>,
-    /// Each output, but the padding and change without a value.
+    /// Each shielded output, but the padding and change without a value.
     pub outputs: Vec<ReviewedOutput>,
+    /// The transparent coin that it makes, if any.
+    pub made: Option<ReviewedOutput>,
     /// What it spends that no output takes.
     pub fee: u64,
     /// The hash that approves this transaction and no other. See [`answer`].
@@ -81,9 +90,14 @@ pub struct Review {
 enum Approval {
     /// With a proof for a key switch, whose key commitment binds this beside the keys.
     KeySwitch(KeyCommitmentExtra),
-    /// With a signature for a payment, whose JoinSplits have this many inputs, the zero-value
-    /// ones included.
-    Payment(u16),
+    /// With signatures for a payment.
+    Payment {
+        /// How many inputs its JoinSplits have, the zero-value ones included.
+        inputs: u16,
+        /// The key of each transparent coin and what it signs, or `None` if the first coin's
+        /// signature is for it too.
+        coins: Vec<(CoinKey, Option<[u8; 32]>)>,
+    },
 }
 
 impl Review {
@@ -93,13 +107,25 @@ impl Review {
     }
 }
 
+/// The coins at one of the wallet's transparent addresses that a transaction spends.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReviewedCoins {
+    /// The address.
+    pub address: String,
+    /// Their total value in zatoshis.
+    pub value: u64,
+}
+
 /// An output of a transaction.
 pub struct ReviewedOutput {
-    /// The unified address that it pays, or `None` for change to the wallet's new address.
+    /// The address that it pays, or `None` for change to the wallet's new address.
     pub address: Option<String>,
     /// Its value in zatoshis.
     pub value: u64,
-    /// Whether `address` is a new address of the wallet itself.
+    /// Whether it's change. A transparent coin's goes back to an address that the transaction
+    /// spends from.
+    pub change: bool,
+    /// Whether the user entered an address of the wallet itself: a new one, or its vault.
     pub mine: bool,
     /// The text of its memo, or `None` for the empty memo.
     pub memo: Option<String>,
@@ -107,8 +133,9 @@ pub struct ReviewedOutput {
 
 /// Builds the transaction that `request` asks for with `keys`, for the device to show. Refuses
 /// one that spends a note that isn't at the wallet's old addresses for a key switch, or its new
-/// ones for a payment, and one that isn't what the wallet expects.
-pub fn check(keys: &Keys, request: &[u8]) -> Result<Review, String> {
+/// ones for a payment, one with a coin at a key that `coin_keys` don't have, and one that isn't
+/// what the wallet expects.
+pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Review, String> {
     let request = Request::decode(request)?;
     let key_switch = request.orchard.is_some();
     let from = if key_switch { &keys.old } else { &keys.new };
@@ -126,6 +153,7 @@ pub fn check(keys: &Keys, request: &[u8]) -> Result<Review, String> {
                 To::Address(text) => Some(text.clone()),
             };
             outputs.push(ReviewedOutput {
+                change: address.is_none(),
                 mine: address.is_some() && keys.new.scope_for_address(to).is_some(),
                 address,
                 value: output.value,
@@ -138,33 +166,100 @@ pub fn check(keys: &Keys, request: &[u8]) -> Result<Review, String> {
         orchard.push(OrchardSpend::build(&keys.old, notes)?);
         orchard_inputs.extend(values(notes));
     }
+    let (coins, spent, made) = coins(coin_keys, &request.coins, keys.network)?;
     let (approval, commitment) = if key_switch {
         let first = Nullifier::from_bytes(&joinsplits[0].nullifiers[0]);
         let first = Option::from(first).ok_or("invalid nullifier")?;
         let extra = KeyCommitmentExtra::for_key_switch(&first);
         let commitment = KeyCommitment::derive(&keys.old, &extra, &keys.secret.trapdoor(&extra));
-        (Approval::KeySwitch(extra), Some(commitment.to_bytes()))
+        (Some(extra), Some(commitment.to_bytes()))
     } else {
-        let count: usize = (joinsplits.iter())
-            .map(|joinsplit| joinsplit.nullifiers.len())
-            .sum();
-        let count = u16::try_from(count).expect("at most 255 JoinSplits of 5 inputs");
-        (Approval::Payment(count), None)
+        (None, None)
     };
+    let count: usize = (joinsplits.iter())
+        .map(|joinsplit| joinsplit.nullifiers.len())
+        .sum();
     let (expiry_height, fee) = (request.expiry_height, request.fee);
-    let transaction = Transaction::new(expiry_height, fee, commitment, orchard, joinsplits)?;
+    let transaction = Transaction::new(expiry_height, fee, commitment, orchard, joinsplits, coins)?;
+    let approval = match approval {
+        Some(extra) => Approval::KeySwitch(extra),
+        None => Approval::Payment {
+            inputs: u16::try_from(count).expect("at most 255 JoinSplits of 5 inputs"),
+            coins: (request.coins.spent.iter().map(|coin| coin.key))
+                .zip(transaction.coin_sighashes())
+                .collect(),
+        },
+    };
+    if let Approval::Payment { coins, .. } = &approval {
+        let signed = coins.iter().filter(|(_, digest)| digest.is_some());
+        let scripts = signed.map(|(key, _)| 4 + coins::script_bytes(*key));
+        if SIGNATURE_BYTES + scripts.sum::<usize>() > MAX_RESPONSE_BYTES {
+            return Err("the transaction spends too many coins to sign at once".into());
+        }
+    }
     let sighash = transaction.sighash();
     if request.sighash.is_some_and(|expected| expected != sighash) {
         return Err("the wallet and this device built different transactions".into());
     }
     Ok(Review {
+        coins: spent,
         inputs,
         orchard_inputs,
         outputs,
+        made,
         fee,
         sighash,
         approval,
     })
+}
+
+/// The transparent coins of a transaction, and what the device shows of those that it spends and
+/// makes. Refuses a coin that isn't at one of `keys`, and change to a key that no spent coin was at,
+/// since the wallet wouldn't look for it there.
+fn coins(
+    keys: &dyn CoinKeys,
+    asked: &wire::Coins,
+    network: NetworkType,
+) -> Result<(Coins, Vec<ReviewedCoins>, Option<ReviewedOutput>), String> {
+    let mut locks: Vec<(CoinKey, Lock)> = Vec::new();
+    let (mut spent, mut shown) = (Vec::new(), Vec::<ReviewedCoins>::new());
+    for coin in &asked.spent {
+        let at = match locks.iter().position(|(key, _)| *key == coin.key) {
+            Some(at) => at,
+            None => {
+                let lock = Lock::of(keys, coin.key);
+                let lock = lock.ok_or("a transparent coin is at a key this device doesn't have")?;
+                locks.push((coin.key, lock));
+                let address = lock.address(network);
+                shown.push(ReviewedCoins { address, value: 0 });
+                locks.len() - 1
+            }
+        };
+        let value = shown[at].value.checked_add(coin.value);
+        shown[at].value = value.ok_or("the transparent coins overflow")?;
+        spent.push(SpentCoin::new(coin, locks[at].1));
+    }
+    let Some(output) = &asked.made else {
+        return Ok((Coins { spent, made: None }, shown, None));
+    };
+    let (lock, address) = match &output.to {
+        CoinTo::Change(key) => {
+            let lock = locks.iter().find(|(spent, _)| spent == key);
+            let (_, lock) = lock.ok_or("transparent change goes to another key than it's from")?;
+            (*lock, lock.address(network))
+        }
+        CoinTo::Address(text) => Lock::entered(text, network)?,
+    };
+    let (value, change) = (output.value, matches!(output.to, CoinTo::Change(_)));
+    let reviewed = ReviewedOutput {
+        address: Some(address),
+        value,
+        change,
+        mine: !change && lock.is_pq() && Lock::of(keys, CoinKey::Vault(0)) == Some(lock),
+        memo: None,
+    };
+    let made = Some(MadeCoin { value, lock });
+    Ok((Coins { spent, made }, shown, Some(reviewed)))
 }
 
 /// What answering a request made.
@@ -175,16 +270,17 @@ pub struct Answer {
     pub rebuilt: Option<Rebuilt>,
 }
 
-/// Checks `request` again with the keys from `secrets` and the record in `stored`, and
-/// approves its transaction: with the authorization proof from `prove` for a key switch, or a
-/// signature for a payment. Refuses any transaction but the one with the SigHash `reviewed`,
-/// which the user saw. The Bonsai key is restored from the record, or rebuilt when the record
-/// fails, for this answer only.
+/// Checks `request` again with the keys from `secrets`, `coin_signer` and the record in `stored`,
+/// and approves its transaction: with the authorization proof from `prove` for a key switch, or a
+/// signature for a payment and for each transparent coin that it spends. Refuses any transaction
+/// but the one with the SigHash `reviewed`, which the user saw. The Bonsai key is restored from the
+/// record, or rebuilt when the record fails, for this answer only.
 ///
 /// `prove` makes orchard's key switch authorization proof for `sk`, `extra` and `r`, signing
 /// the SigHash, as `KeySwitchAuthKey::prove` does.
 pub fn answer(
     secrets: &Secrets,
+    coin_signer: &dyn CoinSigner,
     stored: &[u8],
     request: &[u8],
     reviewed: &[u8; 32],
@@ -203,7 +299,7 @@ pub fn answer(
     let old = FullViewingKey::from(secrets.spending_key());
     let checked = Keys::new(&old.to_bytes(), &pairing, secrets.network())
         .ok_or_else(|| "the wallet has no viewing key for its Bonsai key".into())
-        .and_then(|keys| check(&keys, request));
+        .and_then(|keys| check(&keys, coin_signer, request));
     let response = checked.and_then(|review| {
         if review.sighash != *reviewed {
             return Err("the transaction isn't the one that was reviewed".into());
@@ -220,9 +316,15 @@ pub fn answer(
                 )?,
             },
             // It may spend the notes of every input, since `check` built every JoinSplit.
-            Approval::Payment(inputs) => Response::Payment {
+            Approval::Payment { inputs, coins } => Response::Payment {
                 public_key,
                 signature: sign(&key, &payment_message(&review.sighash, &(0..inputs)))?,
+                scripts: (coins.iter())
+                    .map(|(key, digest)| match digest {
+                        Some(digest) => coins::sign(coin_signer, *key, digest),
+                        None => Ok(Vec::new()),
+                    })
+                    .collect::<Result<_, _>>()?,
             },
         })
     });
@@ -250,7 +352,7 @@ fn recipient(keys: &Keys, output: &Output) -> Result<Address, String> {
     }
     match &output.to {
         To::Change => Ok(keys.new.address_at(0u32, Scope::Internal)),
-        To::Address(text) => entered(text, keys.network),
+        To::Address(text) => entered(text, output.note_key.is_some(), keys.network),
         To::Padding(_) if output.value != 0 => Err("padding can't have a value".into()),
         To::Padding(address) => Ok(*address),
     }
@@ -258,8 +360,8 @@ fn recipient(keys: &Keys, output: &Output) -> Result<Address, String> {
 
 /// The receiver that a payment to `text` goes to. The screen shows `text` as it is, so that the
 /// user can compare it with the address that they entered. Refuses one that expires, or that
-/// isn't a unified address on `on` with an Orchard receiver.
-fn entered(text: &str, on: NetworkType) -> Result<Address, String> {
+/// isn't a unified address on `on` with an Orchard receiver, or a `hybrid` one.
+fn entered(text: &str, hybrid: bool, on: NetworkType) -> Result<Address, String> {
     let (network, _, address) =
         unified::Address::decode(text).map_err(|_| "an output pays an invalid unified address")?;
     if network != on {
@@ -268,6 +370,10 @@ fn entered(text: &str, on: NetworkType) -> Result<Address, String> {
     // ZIP 316: such an item changes when the address may be paid, and this can't check it.
     if (address.metadata_items().iter()).any(|item| item.typecode().is_must_understand()) {
         return Err("addresses that expire aren't supported".into());
+    }
+    if hybrid {
+        let receiver = hybrid::receiver(address.items_as_parsed());
+        return receiver.ok_or_else(|| "an output isn't encrypted as its address asks".into());
     }
     let receiver = address
         .items_as_parsed()
@@ -310,13 +416,16 @@ mod tests {
 
     use super::*;
     use crate::{
-        wire::{tests::encode, Memo, Notes, OrchardNotes},
+        coins::{SIGNING_CONTEXT, VAULT_KEY_BYTES},
+        wire::{tests::encode, Coin, CoinOutput, Memo, Notes, OrchardNotes},
         Record,
     };
     use alloc::vec;
+    use app_zcash_bonsai::{derive_regular_key, Network};
+    use bitcoin::secp256k1::{ecdsa::Signature, Message, PublicKey, Secp256k1, SecretKey};
     use orchard::{
         bundle::{
-            commitments::hash_ironwood_opaque_payload,
+            commitments::{hash_ironwood_opaque_payload, OpaquePayloadHash},
             opaque_payloads::{OpaquePayload, OPAQUE_PAYLOAD_LEN},
         },
         hardware_wallet::KEY_SWITCH_INPUTS,
@@ -325,6 +434,8 @@ mod tests {
         NoteVersion,
     };
     use std::sync::OnceLock;
+    use transparent::pq::ParameterSet;
+    use zcash_address::{ToAddress, ZcashAddress};
 
     /// The viewing key of account 0 of the seed `[byte; 32]`.
     fn fvk(byte: u8) -> FullViewingKey {
@@ -359,6 +470,53 @@ mod tests {
             NetworkType::Main,
         )
         .unwrap()
+    }
+
+    /// The keys of a wallet's transparent coins: those of its PQ transparent ones from a seed of
+    /// this byte, and the others made up.
+    struct CoinSecrets(u8);
+
+    impl CoinSecrets {
+        /// The secret key of an ordinary coin.
+        fn legacy(&self, internal: bool, index: u32) -> SecretKey {
+            let mut secret = [u8::from(internal) + 1; 32];
+            secret[31] = index as u8;
+            SecretKey::from_slice(&secret).unwrap()
+        }
+    }
+
+    impl CoinKeys for CoinSecrets {
+        fn transparent(&self, internal: bool, index: u32) -> Option<[u8; 33]> {
+            let key = self.legacy(internal, index);
+            Some(PublicKey::from_secret_key(&Secp256k1::new(), &key).serialize())
+        }
+
+        fn vault(&self, index: u32) -> Option<[u8; VAULT_KEY_BYTES]> {
+            let key = derive_regular_key(&[self.0; 32], Network::Main, 0, index).ok()?;
+            Some(key.public_key())
+        }
+    }
+
+    impl CoinSigner for CoinSecrets {
+        fn sign_transparent(
+            &self,
+            internal: bool,
+            index: u32,
+            digest: [u8; 32],
+        ) -> Option<Vec<u8>> {
+            let (secp, key) = (Secp256k1::new(), self.legacy(internal, index));
+            let signatures = (0u8..).map(|counter| {
+                let noncedata = [counter; 32];
+                secp.sign_ecdsa_with_noncedata(&Message::from_digest(digest), &key, &noncedata)
+            });
+            let mut signatures = signatures.map(|signature| signature.serialize_der().to_vec());
+            signatures.find(|signature| signature.len() == 71)
+        }
+
+        fn sign_vault(&self, index: u32, digest: &[u8; 32]) -> Option<Vec<u8>> {
+            let key = derive_regular_key(&[self.0; 32], Network::Main, 0, index).ok()?;
+            Some(key.sign(digest, SIGNING_CONTEXT).ok()?.to_vec())
+        }
     }
 
     /// A note of `value` to `fvk`'s first address, with `rho` and `rseed` from `salt`.
@@ -436,6 +594,7 @@ mod tests {
                 payload: hash_ironwood_opaque_payload(&payload),
                 memo: memo(text),
                 to,
+                note_key: None,
             }
         });
         Notes {
@@ -452,6 +611,7 @@ mod tests {
             sighash: None,
             joinsplits,
             orchard,
+            coins: wire::Coins::default(),
         }
     }
 
@@ -476,7 +636,7 @@ mod tests {
 
     /// Reviews `request` for wallet 7.
     fn reviewed(request: &Request) -> Result<Review, String> {
-        check(&unlocked(), &encode(request))
+        check(&unlocked(), &CoinSecrets(7), &encode(request))
     }
 
     /// Why the device doesn't show `request`.
@@ -496,7 +656,8 @@ mod tests {
     ) -> Result<Vec<u8>, String> {
         let sighash = reviewed(request)?.sighash;
         let (secrets, _, stored) = device();
-        let answer = answer(secrets, stored, &encode(request), &sighash, prove);
+        let coins = CoinSecrets(7);
+        let answer = answer(secrets, &coins, stored, &encode(request), &sighash, prove);
         assert!(answer.rebuilt.is_none());
         answer.response
     }
@@ -552,7 +713,7 @@ mod tests {
         for (request, encoded, sighash, orchard, outputs) in [
             (
                 payment,
-                "b38f6a827f50fe9de3a15e15f061a877a16e8cda2f1895ef478e22bbe85c09ce",
+                "69137d0ab8925531f251742e5dd41544a9f0913422e4d86fb229cfd6ecc2f15f",
                 "42a63d1971cc599169b5964a2913e282d80f0b9a5738d389645be540a3b86cbe",
                 &[][..],
                 &[
@@ -564,7 +725,7 @@ mod tests {
             ),
             (
                 paying_key_switch(),
-                "4550389a78ab111c04d5aee7998df1b8b25520be7b67a88364b7dd91642cb90e",
+                "fade9528340ca8258252e5ab960691ec145c6cc34574d4e1b695f001a6b6b6f8",
                 "df1324f02c5c2e16aa7a3ccfdd9a218afdb32d0a355b3d02fdbcd1f8a52dfb9c",
                 &[],
                 &[
@@ -574,7 +735,7 @@ mod tests {
             ),
             (
                 key_switch,
-                "8482ccc99cab080add40e080c90a80af5b461aa5f04a9ebb9dc179c6f69c862c",
+                "10e3fad58522defb7d16443f79a514b82ee1578100d8bab11b643257379f7add",
                 "1fb2f55bb2fe118ea3d990cd5f2f78f1d117786236db214f52469a9dfc6e3361",
                 &[60_000, 30_000],
                 &[(None, 190_000, false, None)],
@@ -592,6 +753,78 @@ mod tests {
                 (address, output.value, output.mine, memo)
             });
             assert_eq!(shown.collect::<Vec<_>>(), outputs);
+        }
+    }
+
+    /// The Mainnet hybrid address of `recipient` with this scheme, and an ML-KEM key of zeros.
+    fn hybrid_address(recipient: &Address, scheme: u8) -> String {
+        let mut data = recipient.to_raw_address_bytes().to_vec();
+        data.push(scheme);
+        data.resize(1_613, 0);
+        let typecode = hybrid::TYPECODE;
+        let receiver = unified::Uitem::Data(unified::Receiver::Unknown { typecode, data });
+        // This version of the crate doesn't know that such a receiver is shielded.
+        let prefix = unified::R2AddressPrefix::ShieldedOnly;
+        unified::Address::from_decoded_r2_items(prefix, vec![receiver])
+            .unwrap()
+            .encode(&NetworkType::Main)
+    }
+
+    /// Pays wallet 9 at its hybrid address, with the note keys and the payload hashes that the
+    /// wallet library's sample has.
+    fn hybrid_payment() -> Request {
+        let to = To::Address(hybrid_address(&theirs(), 0));
+        let outputs = vec![(to, 50_000, &b"Lunch"[..]), (To::Change, 50_000, b"\xf6")];
+        let mut notes = notes(spent(&new_fvk(), 2), outputs);
+        let hosts = [
+            [
+                "813e0cded3feffd82b5e7ad6927d8de2238f10c860618141fb7ae66982b16938",
+                "473bb3f199ec2026070a4d58edf40d1c78c27479eee80ef8b97f73248632e468",
+            ],
+            [
+                "7ff74090f78fab8e9e7fdbc014f6e3cb5e13ebde1d7e57c1621c805be8745753",
+                "b93e0d29fe5bd8eb02cb8f1abdcd8d3022eebfb9a95a9f022fe295585333e634",
+            ],
+        ];
+        for (output, host) in notes.outputs.iter_mut().zip(hosts) {
+            let [key, payload] = host.map(|bytes| hex::decode(bytes).unwrap());
+            output.note_key = Some(key.try_into().unwrap());
+            output.payload = OpaquePayloadHash::from_bytes(&payload).unwrap();
+        }
+        request(vec![notes], None)
+    }
+
+    /// Like [`requests_match_the_wallet`], for a payment to a hybrid address, whose
+    /// `hybrid_addresses_match_the_firmware` in the wallet library has the same sample. The device
+    /// shows the address as it is, and pays it only as it asks.
+    #[test]
+    fn hybrid_addresses_match_the_wallet() {
+        let mut request = hybrid_payment();
+        let review = reviewed(&request).unwrap();
+        request.sighash = Some(review.sighash);
+        let built = [digest(&encode(&request)), hex::encode(review.sighash)];
+        assert_eq!(
+            built,
+            [
+                "85c631769ccd572cdd1b597c6f60d68c6d43af3bfafeb13a8a261a01341f865e",
+                "f3c79f7adc2f887739aa78f574c75c10fe523ce5ec19e08513e4c02ba5d2f39e"
+            ]
+        );
+        let address = hybrid_address(&theirs(), 0);
+        let shown = review.outputs.iter();
+        let shown = shown.map(|output| (output.address.as_ref(), output.value, output.change));
+        let expected = [(Some(&address), 50_000, false), (None, 50_000, true)];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
+
+        let differently = "an output isn't encrypted as its address asks";
+        let without = "an output pays an address without an Ironwood receiver";
+        let mut plain = hybrid_payment();
+        plain.joinsplits[0].outputs[0].note_key = None;
+        assert_eq!(refusal(&plain).as_deref(), Some(without));
+        for to in [entered(), To::Address(hybrid_address(&theirs(), 1))] {
+            let mut other = hybrid_payment();
+            other.joinsplits[0].outputs[0].to = to;
+            assert_eq!(refusal(&other).as_deref(), Some(differently));
         }
     }
 
@@ -613,7 +846,7 @@ mod tests {
         let response = approved(&two, no_prover).unwrap();
         let public_key = device().1.public_key();
         let signature = response
-            .strip_prefix(&[&b"HWKS\x0f\x04"[..], public_key, &8_954u32.to_le_bytes()].concat()[..])
+            .strip_prefix(&[&b"HWKS\x10\x04"[..], public_key, &8_954u32.to_le_bytes()].concat()[..])
             .unwrap();
         assert!(bonsai::verify(
             public_key,
@@ -641,12 +874,304 @@ mod tests {
         let sk = *secrets.spending_key().to_bytes();
         assert_eq!(proved, Some((sk, extra, r, sighash)));
         let expected = [
-            b"HWKS\x0f\x02",
+            b"HWKS\x10\x02",
             &record.pairing(secrets)[..],
             &sighash,
             b"\x03\0\0\0\xaa\xaa\xaa",
         ];
         assert_eq!(response.unwrap(), expected.concat());
+    }
+
+    /// The wallet's coins at `keys` with these values, each from another transaction.
+    fn coins<const N: usize>(coins: [(CoinKey, u64); N]) -> Vec<Coin> {
+        let coins = (31..).zip(coins).map(|(txid, (key, value))| Coin {
+            txid: [txid; 32],
+            index: match key {
+                CoinKey::Transparent { index, .. } | CoinKey::Vault(index) => index,
+            },
+            value,
+            key,
+        });
+        coins.collect()
+    }
+
+    /// A payment that spends these coins and makes that one, from two new notes with these values,
+    /// and `outputs`. The fee is what's left.
+    fn coin_payment(
+        held: [u64; 2],
+        spent: Vec<Coin>,
+        made: Option<CoinOutput>,
+        outputs: Vec<(To, u64, &[u8])>,
+    ) -> Request {
+        let input = |(salt, value)| note(&new_fvk(), value, salt, NoteVersion::V3);
+        let taken = held.iter().chain(spent.iter().map(|coin| &coin.value));
+        let left = outputs.iter().map(|output| &output.1);
+        let left = left.chain(made.iter().map(|coin| &coin.value));
+        let fee = taken.sum::<u64>() - left.sum::<u64>();
+        let notes = notes((1..).zip(held).map(input).collect(), outputs);
+        let mut request = request(vec![notes], None);
+        request.fee = fee;
+        request.coins = wire::Coins { spent, made };
+        request
+    }
+
+    /// Wallet 7's transparent key at `index`.
+    fn legacy(internal: bool, index: u32) -> CoinKey {
+        CoinKey::Transparent { internal, index }
+    }
+
+    /// Coins of every kind that pay wallet 9. The rest of the last one goes back to its address.
+    fn shields_to_someone() -> Request {
+        let spent = coins([
+            (legacy(false, 3), 300_000),
+            (legacy(true, 1), 200_000),
+            (CoinKey::Vault(2), 500_000),
+        ]);
+        let made = CoinOutput {
+            value: 31_200,
+            to: CoinTo::Change(CoinKey::Vault(2)),
+        };
+        let theirs = To::Address(unified(NetworkType::Main, &theirs(), false));
+        let outputs = vec![
+            (theirs, 890_000, &b"Lunch"[..]),
+            (To::Change, 10_000, b"\xf6"),
+        ];
+        coin_payment([0; 2], spent, Some(made), outputs)
+    }
+
+    /// Two coins of the vault, all to wallet 7's shielded balance.
+    fn shields_to_itself() -> Request {
+        let vault = CoinKey::Vault(0);
+        let outputs = vec![
+            (To::Change, 433_600, &b"\xf6"[..]),
+            (To::Padding(theirs()), 0, b"\xf6"),
+        ];
+        coin_payment(
+            [0; 2],
+            coins([(vault, 300_000), (vault, 200_000)]),
+            None,
+            outputs,
+        )
+    }
+
+    /// Notes that pay the transparent address `to`, where that costs this `fee`.
+    fn pays_transparent(to: String, fee: u64) -> Request {
+        let outputs = vec![
+            (To::Change, 90_000 - fee, &b"\xf6"[..]),
+            (To::Padding(theirs()), 0, b"\xf6"),
+        ];
+        let made = CoinOutput {
+            value: 60_000,
+            to: CoinTo::Address(to),
+        };
+        coin_payment([100_000, 50_000], vec![], Some(made), outputs)
+    }
+
+    /// Like [`requests_match_the_wallet`], for transparent coins: `coins_match_the_firmware` in the
+    /// wallet library has the same samples. The device shows the address that each is at.
+    #[test]
+    fn coins_match_the_wallet() {
+        let own = |key| {
+            Lock::of(&CoinSecrets(7), key)
+                .unwrap()
+                .address(NetworkType::Main)
+        };
+        let hash = [5; 20];
+        let other = [Lock::P2pkh(hash), Lock::P2sh(hash), Lock::Pq([6; 32])]
+            .map(|to| to.address(NetworkType::Main));
+        let own_coins = [
+            (own(legacy(false, 3)), 300_000),
+            (own(legacy(true, 1)), 200_000),
+            (own(CoinKey::Vault(2)), 500_000),
+        ];
+        for (request, encoded, sighash, spent, made) in [
+            (
+                shields_to_someone(),
+                "5ed1c1fe88f019520c8cd165033d240c009445c5b10e6b57fe8059d3ca8baa74",
+                "110d14abfd9f5eae4d211168e17a8158625d909e8828f32bb031c1c4f21dbbda",
+                &own_coins[..],
+                Some((&own_coins[2].0, 31_200, true)),
+            ),
+            (
+                shields_to_itself(),
+                "598c681b3ba2e59f4bf722876f6beb27694d79410c594305772336e0827c01a6",
+                "280dbb2d8b8ac0c54e779d6c903ae6a5dc983334650ca24f83ee56e6625c0acf",
+                &[(own(CoinKey::Vault(0)), 500_000)],
+                None,
+            ),
+            (
+                pays_transparent(other[0].clone(), 64_400),
+                "b947a914b9efeb5ab6e116142008148f746428aa42a6460c04e3e23c2095f17d",
+                "fdee629857f4ceb94c3b5513c28097d76c68279d6c2a002646ba21f08d4be23a",
+                &[],
+                Some((&other[0], 60_000, false)),
+            ),
+            (
+                pays_transparent(other[1].clone(), 64_400),
+                "5bb470571c6562b42547332bc7c13ef9639f11aff14de600375d52972edab89f",
+                "b0bb0471f52122a7f5751e5148a2644c5a3fb6259ab2640f97fe19b4dc4ec375",
+                &[],
+                Some((&other[1], 60_000, false)),
+            ),
+            (
+                pays_transparent(other[2].clone(), 64_800),
+                "d7366eb717a5bdbd520d3f0d2dabb3604991f6930e0366ff8667606d1a648779",
+                "cc29652f72184a2b359e34bb8b2d181d11f9c7367f040e4c2393dc895e2012de",
+                &[],
+                Some((&other[2], 60_000, false)),
+            ),
+        ] {
+            let mut request = request;
+            let review = reviewed(&request).unwrap();
+            request.sighash = Some(review.sighash);
+            let built = [digest(&encode(&request)), hex::encode(review.sighash)];
+            assert_eq!(built, [encoded, sighash]);
+            let shown: Vec<_> = (review.coins.iter())
+                .map(|coins| (coins.address.clone(), coins.value))
+                .collect();
+            assert_eq!(shown, spent);
+            let shown = review.made.as_ref();
+            let shown = shown.map(|made| (made.address.as_ref().unwrap(), made.value, made.change));
+            assert_eq!(shown, made);
+        }
+    }
+
+    /// The device signs for every coin what the wallet library's samples have, and once for several
+    /// coins of the vault. The answer has a script for each after the signature for the notes.
+    #[test]
+    fn coins_are_signed() {
+        let shared = "365a28e86082acdf9fc2fa88978856456ed8b808947f02c547f38e72a685c2e2";
+        let apart = [
+            "2809225ecc8b809beacfe46edd183582653ebf1c24470e7a05876c7efc975e11",
+            "a71d614cdbb48361e7e1140cd5684a58a0552a382b7684b752504bae47d19f2e",
+            "20af10a0d73ed4ab43136cbf9c958759449d3c970b23ee441897053183c4139b",
+        ];
+        for (request, digests) in [
+            (shields_to_someone(), &apart.map(Some)[..]),
+            (shields_to_itself(), &[Some(shared), None]),
+        ] {
+            let response = approved(&request, no_prover).unwrap();
+            let mut rest = &response[6 + PUBLIC_KEY_BYTES + 4 + SIGNATURE_BYTES..];
+            for (coin, digest) in request.coins.spent.iter().zip(digests) {
+                let (length, after) = rest.split_first_chunk().unwrap();
+                let (script, after) = after.split_at(u32::from_le_bytes(*length) as usize);
+                rest = after;
+                let Some(digest) = digest else {
+                    assert!(script.is_empty());
+                    continue;
+                };
+                assert_eq!(script.len(), coins::script_bytes(coin.key));
+                let digest: [u8; 32] = hex::decode(digest).unwrap().try_into().unwrap();
+                let between = |start: &[u8], end: &[u8]| {
+                    let script = script.strip_prefix(start).unwrap();
+                    script.strip_suffix(end).unwrap().to_vec()
+                };
+                let valid = match coin.key {
+                    CoinKey::Transparent { internal, index } => {
+                        let key = CoinSecrets(7).transparent(internal, index).unwrap();
+                        let signature = between(&[72], &[&[1, 33][..], &key].concat());
+                        let signature = Signature::from_der(&signature).unwrap();
+                        let key = PublicKey::from_slice(&key).unwrap();
+                        let digest = Message::from_digest(digest);
+                        Secp256k1::new()
+                            .verify_ecdsa(&digest, &signature, &key)
+                            .is_ok()
+                    }
+                    CoinKey::Vault(index) => {
+                        let key = CoinSecrets(7).vault(index).unwrap();
+                        // OP_PUSHDATA2 of 7,812 bytes, and 42 bytes that end in OP_CHECKPQSIG.
+                        let body = [&[42, 40][..], &key, &[0xba]].concat();
+                        let signature = between(&[0x4d, 0x84, 0x1e], &body);
+                        let checked = transparent::pq::verify(
+                            ParameterSet::Bonsai,
+                            &key,
+                            &digest,
+                            SIGNING_CONTEXT,
+                            &signature,
+                        );
+                        checked.is_ok()
+                    }
+                };
+                assert!(valid);
+            }
+            assert!(rest.is_empty());
+        }
+    }
+
+    /// The device refuses coins that it can't account for, and addresses that a transparent output
+    /// can't pay or that would make a shielded payment public.
+    #[test]
+    fn refuses_coins_it_cannot_account_for() {
+        let vault = |value| (CoinKey::Vault(0), value);
+        let shielded = To::Address(unified(NetworkType::Main, &theirs(), true));
+        let with = |spent: Vec<Coin>, made| {
+            let outputs = vec![
+                (shielded.clone(), 50_000, &b"\xf6"[..]),
+                (To::Change, 0, b"\xf6"),
+            ];
+            coin_payment([0; 2], spent, made, outputs)
+        };
+        let twice = [coins([vault(100_000)]), coins([vault(100_000)])].concat();
+        let many = core::array::from_fn::<_, 9, _>(|i| match i {
+            0 => (legacy(false, 0), 1_000),
+            _ => vault(20_000),
+        });
+        let elsewhere = CoinOutput {
+            value: 1_000,
+            to: CoinTo::Change(CoinKey::Vault(1)),
+        };
+        let mut unbalanced = with(coins([vault(100_000)]), None);
+        unbalanced.coins.spent[0].value += 1;
+        let on_mainnet = |receivers: Vec<unified::Receiver>| {
+            let items = receivers.into_iter().map(unified::Uitem::Data).collect();
+            let address = unified::Address::try_from_items(unified::Revision::R0, items);
+            address.unwrap().encode(&NetworkType::Main)
+        };
+        let pays = |to: String| pays_transparent(to, 64_400);
+        let sapling = on_mainnet(vec![unified::Receiver::Sapling([7; 43])]);
+        let p2pkh = |network| ZcashAddress::from_transparent_p2pkh(network, [5; 20]).encode();
+        for (request, why) in [
+            (with(twice, None), "the transaction spends a coin twice"),
+            (
+                with(coins([vault(100_000)]), Some(elsewhere)),
+                "transparent change goes to another key than it's from",
+            ),
+            (
+                with(coins([(CoinKey::Vault(1 << 31), 100_000)]), None),
+                "a transparent coin is at a key this device doesn't have",
+            ),
+            (
+                with(coins(many), None),
+                "the transaction spends too many coins to sign at once",
+            ),
+            (unbalanced, "the fee isn't what the pools release"),
+            (
+                pays(unified(NetworkType::Main, &theirs(), true)),
+                "a transparent output pays a shielded address",
+            ),
+            (
+                pays(expiring(&theirs())),
+                "a transparent output pays a shielded address",
+            ),
+            (
+                pays(sapling),
+                "an output pays an address without a transparent receiver",
+            ),
+            (
+                pays(p2pkh(NetworkType::Test)),
+                "an output pays an address on another network",
+            ),
+            (
+                pays("t1".into()),
+                "a transparent output pays an invalid address",
+            ),
+            (
+                pays(ZcashAddress::from_tex(NetworkType::Main, [5; 20]).encode()),
+                "an output pays an address that isn't transparent",
+            ),
+        ] {
+            assert_eq!(refusal(&request).as_deref(), Some(why));
+        }
     }
 
     /// The device approves nothing but the transaction that it showed, such as when the keys it
@@ -658,8 +1183,17 @@ mod tests {
         pairing[PAIRING_BYTES - 1] ^= 1;
         let other = Keys::new(&fvk(7).to_bytes(), &pairing, NetworkType::Main).unwrap();
         let mut key_switch = paying_key_switch();
-        let shown = check(&other, &encode(&key_switch)).unwrap().sighash;
-        let answered = answer(secrets, stored, &encode(&key_switch), &shown, no_prover);
+        let shown = check(&other, &CoinSecrets(7), &encode(&key_switch))
+            .unwrap()
+            .sighash;
+        let answered = answer(
+            secrets,
+            &CoinSecrets(7),
+            stored,
+            &encode(&key_switch),
+            &shown,
+            no_prover,
+        );
         let why = "the transaction isn't the one that was reviewed";
         assert_eq!(answered.response.err().as_deref(), Some(why));
 
@@ -832,6 +1366,11 @@ mod tests {
         }
         let trailing = [encode(&payment()), vec![0]].concat();
         let why = "payload has trailing bytes";
-        assert_eq!(check(&unlocked(), &trailing).err().as_deref(), Some(why));
+        assert_eq!(
+            check(&unlocked(), &CoinSecrets(7), &trailing)
+                .err()
+                .as_deref(),
+            Some(why)
+        );
     }
 }
