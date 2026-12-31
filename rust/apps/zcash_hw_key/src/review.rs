@@ -129,7 +129,8 @@ pub struct ReviewedOutput {
 /// Builds the transaction that `request` asks for with `keys`, for the device to show. Refuses
 /// one that spends a note that isn't at the wallet's old addresses for a key switch, or its new
 /// ones for a payment, one with a coin at a key that `coin_keys` don't have, one that spends Orchard
-/// notes along with Ironwood notes or to pay someone, and one that isn't what the wallet expects.
+/// notes along with Ironwood notes or to pay someone, one with hybrid change that pays no hybrid
+/// address, and one that isn't what the wallet expects.
 pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Review, String> {
     let request = Request::decode(request)?;
     let key_switch = request.orchard.is_some();
@@ -165,6 +166,14 @@ pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Re
                 memo,
             });
         }
+    }
+    // The wallet picks the key of such change, so it's only for the payments that need it.
+    let hybrid = |to: fn(&To) -> bool| {
+        let mut outputs = request.joinsplits.iter().flat_map(|notes| &notes.outputs);
+        outputs.any(|output| output.note_key.is_some() && to(&output.to))
+    };
+    if hybrid(|to| matches!(to, To::Change)) && !hybrid(|to| matches!(to, To::Address(_))) {
+        return Err("hybrid change is only for a payment to a hybrid address".into());
     }
     let (mut orchard_inputs, mut orchard) = (Vec::new(), Vec::new());
     for notes in request.orchard.iter().flatten() {
@@ -839,6 +848,11 @@ mod tests {
             other.joinsplits[0].outputs[0].to = to;
             assert_eq!(refusal(&other).as_deref(), Some(differently));
         }
+        let mut elsewhere = hybrid_payment();
+        elsewhere.joinsplits[0].outputs[0].to = entered();
+        elsewhere.joinsplits[0].outputs[0].note_key = None;
+        let only = "hybrid change is only for a payment to a hybrid address";
+        assert_eq!(refusal(&elsewhere).as_deref(), Some(only));
     }
 
     /// A payment that takes three JoinSplits shows what its address gets once, and so its change.
