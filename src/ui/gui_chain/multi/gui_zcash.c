@@ -371,7 +371,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
+    return check_zcash_tx_cypherpunk(data, ufvk, sfp, (char *)GetCurrentAccountZcashBonsaiKey(), zcash_account_index,
                                      !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), &g_checkedPczt);
 #endif
 }

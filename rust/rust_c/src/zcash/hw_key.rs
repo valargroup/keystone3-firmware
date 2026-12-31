@@ -18,13 +18,19 @@ use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 use app_zcash::{
     address_verification::{self, VerificationResult},
     errors::ZcashError,
-    pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo},
+    pczt::structs::{ParsedFrom, ParsedOrchard, ParsedPczt, ParsedTo, ParsedTransparent},
 };
+use app_zcash_bonsai::{derive_regular_key, Network, SigningKey};
 use app_zcash_hw_key::{
+    coins::{CoinKeys, CoinSigner, SIGNING_CONTEXT, VAULT_KEY_BYTES},
     review::{self, Keys, Review, ReviewedOutput},
     wire, Record, RecordError, Secrets, PAIRING_BYTES, RECORD_BYTES,
 };
+use bitcoin::secp256k1::{Message, Secp256k1};
+use core::cell::OnceCell;
+use keystore::algorithms::secp256k1::{get_private_key_by_seed, get_public_key_by_seed};
 use zcash_vendor::{
+    transparent::keys::{NonHardenedChildIndex, TransparentKeyScope},
     zcash_address::unified::{Container, Encoding, Fvk, Ufvk, Uitem},
     zcash_keys::keys::UnifiedFullViewingKey,
     zcash_protocol::consensus::MainNetwork,
@@ -42,6 +48,9 @@ unsafe extern "C" {
     /// Replaces the current account's stored record. Returns 0, or nonzero when it can't.
     fn WriteCurrentZcashHwKeyRecord(record: *const u8, len: u32) -> i32;
 }
+
+/// The length of the signature of an ordinary transparent coin that [`CoinSigner`] asks for.
+const TRANSPARENT_SIGNATURE_BYTES: usize = 71;
 
 /// The record passed and `pairing` holds the public key then the trapdoor secret `s`.
 const OPENED: i32 = 0;
@@ -118,15 +127,16 @@ pub(super) fn handles(data: &[u8]) -> bool {
     data.starts_with(wire::MAGIC)
 }
 
-/// Checks a request against `account`'s viewing key in `ufvk` and the keys kept from unlock,
-/// without the seed. Only account 0 has the key, and only once unlock loaded it.
-/// Requests come by QR only: over USB the device signs on a task with a smaller stack than
-/// the signer needs. Refuses a review that the screen can't lay out in full, such as one
-/// with a memo of 300 line feeds. The device signs only what passed this, which its caller keeps
-/// the SigHash of.
+/// Checks a request against `account`'s viewing key in `ufvk`, the hex key of its vault, if it has
+/// one, and the keys kept from unlock, without the seed. Only account 0 has the hardware wallet
+/// key, and only once unlock loaded it. Requests come by QR only: over USB the device signs on a
+/// task with a smaller stack than the signer needs. Refuses a review that the screen can't lay out
+/// in full, such as one with a memo of 300 line feeds. The device signs only what passed this,
+/// which its caller keeps the SigHash of.
 pub(super) fn check(
     data: &[u8],
     ufvk: &str,
+    vault_key: Option<&str>,
     account: u32,
     over_usb: bool,
 ) -> Result<Review, ZcashError> {
@@ -140,9 +150,17 @@ pub(super) fn check(
     })?;
     let keys =
         keys(ufvk, &pairing).ok_or_else(|| refused("the account has no Orchard viewing key"))?;
-    let review = review::check(&keys, data).map_err(refused)?;
+    let coin_keys = StoredKeys {
+        ufvk: UnifiedFullViewingKey::decode(&MainNetwork, ufvk).ok(),
+        vault: vault_key
+            .and_then(|key| hex::decode(key).ok())
+            .and_then(|key| key.try_into().ok()),
+    };
+    let review = review::check(&keys, &coin_keys, data).map_err(refused)?;
+    let coins = review.coins.iter().map(|coins| coins.address.as_str());
+    let coins = coins.chain(review.made.iter().map(recipient));
     let (orchard, inputs) = (review.orchard_inputs.len(), review.inputs.len());
-    if height(orchard, inputs, &review.outputs) > MAX_HEIGHT {
+    if height(coins, orchard, inputs, &review.outputs) > MAX_HEIGHT {
         return Err(refused("the review is too long for the screen"));
     }
     Ok(review)
@@ -153,6 +171,85 @@ pub(super) fn check(
 fn keys(ufvk: &str, pairing: &[u8; PAIRING_BYTES]) -> Option<Keys> {
     let ufvk = UnifiedFullViewingKey::decode(&MainNetwork, ufvk).ok()?;
     Keys::new(&ufvk.orchard()?.to_bytes(), pairing)
+}
+
+/// The keys of the wallet's transparent coins that the device has without the seed.
+struct StoredKeys {
+    /// The account's viewing key.
+    ufvk: Option<UnifiedFullViewingKey>,
+    /// The key of its vault, the PQ transparent receiver 0.
+    vault: Option<[u8; VAULT_KEY_BYTES]>,
+}
+
+impl CoinKeys for StoredKeys {
+    fn transparent(&self, internal: bool, index: u32) -> Option<[u8; 33]> {
+        let scope = match internal {
+            true => TransparentKeyScope::INTERNAL,
+            false => TransparentKeyScope::EXTERNAL,
+        };
+        let index = NonHardenedChildIndex::from_index(index)?;
+        let account = self.ufvk.as_ref()?.transparent()?;
+        let key = account.derive_address_pubkey(scope, index).ok()?;
+        Some(key.serialize())
+    }
+
+    fn vault(&self, index: u32) -> Option<[u8; VAULT_KEY_BYTES]> {
+        self.vault.filter(|_| index == 0)
+    }
+}
+
+/// The keys of account 0's transparent coins, from the seed.
+struct SeedKeys<'a> {
+    seed: &'a [u8],
+    /// The key of the vault, once it's needed.
+    vault: OnceCell<Option<SigningKey>>,
+}
+
+impl SeedKeys<'_> {
+    /// The BIP 44 path of a transparent key.
+    fn path(internal: bool, index: u32) -> String {
+        format!("m/44'/133'/0'/{}/{index}", u8::from(internal))
+    }
+
+    /// The key of the vault.
+    fn vault_key(&self) -> Option<&SigningKey> {
+        let derive = || derive_regular_key(self.seed, Network::Main, 0, 0).ok();
+        self.vault.get_or_init(derive).as_ref()
+    }
+}
+
+impl CoinKeys for SeedKeys<'_> {
+    fn transparent(&self, internal: bool, index: u32) -> Option<[u8; 33]> {
+        let key = get_public_key_by_seed(self.seed, &Self::path(internal, index)).ok()?;
+        Some(key.serialize())
+    }
+
+    fn vault(&self, index: u32) -> Option<[u8; VAULT_KEY_BYTES]> {
+        let key = self.vault_key().filter(|_| index == 0)?;
+        Some(key.public_key())
+    }
+}
+
+impl CoinSigner for SeedKeys<'_> {
+    fn sign_transparent(&self, internal: bool, index: u32, digest: [u8; 32]) -> Option<Vec<u8>> {
+        let mut key = get_private_key_by_seed(self.seed, &Self::path(internal, index)).ok()?;
+        let (secp, digest) = (Secp256k1::signing_only(), Message::from_digest(digest));
+        // Each try fits with a chance of about a half.
+        let signature = (0u8..=u8::MAX)
+            .map(|attempt| secp.sign_ecdsa_with_noncedata(&digest, &key, &[attempt; 32]))
+            .map(|signature| signature.serialize_der())
+            .find(|signature| signature.len() == TRANSPARENT_SIGNATURE_BYTES);
+        // secp256k1's `SecretKey` has no `Zeroize`, so wipe this copy by hand.
+        key.non_secure_erase();
+        signature.map(|signature| signature.to_vec())
+    }
+
+    // The signer needs much of the stack, so nothing else of the answer shares its frame.
+    #[inline(never)]
+    fn sign_vault(&self, index: u32, digest: &[u8; 32]) -> Option<Vec<u8>> {
+        let key = self.vault_key().filter(|_| index == 0)?;
+        Some(key.sign(digest, SIGNING_CONTEXT).ok()?.to_vec())
+    }
 }
 
 /// What the hardware wallet key adds to `old`, the check of the scanned address `text` against
@@ -187,29 +284,34 @@ fn new_ufvk(ufvk: &str, keys: &Keys) -> Option<String> {
     Some(new.encode(&network))
 }
 
-/// An upper bound on the height in pixels of a review that lists `orchard` old Orchard notes,
-/// `inputs` Ironwood ones and `outputs`, as `bonsai::height` is of a transparent Bonsai
-/// payment's. It has up to three amounts above them, none longer than the largest one.
-fn height(orchard: usize, inputs: usize, outputs: &[ReviewedOutput]) -> usize {
+/// An upper bound on the height in pixels of a review that lists transparent coins at the
+/// addresses in `coins`, `orchard` old Orchard notes, `inputs` Ironwood ones and `outputs`, as
+/// `bonsai::height` is of a transparent Bonsai payment's. It has up to three amounts above them,
+/// none longer than the largest one.
+fn height<'a>(
+    coins: impl Iterator<Item = &'a str>,
+    orchard: usize,
+    inputs: usize,
+    outputs: &[ReviewedOutput],
+) -> usize {
     let amount = zec(u64::MAX);
     let spent = |notes| core::iter::repeat(1).take(notes);
     let made = outputs
         .iter()
         .map(|output| output_lines(recipient(output), output.memo.as_deref()));
-    items(&[amount.as_str(); 3]) + section(spent(orchard)) + section(spent(inputs).chain(made))
+    items(&[amount.as_str(); 3])
+        + section(coins.map(|address| output_lines(address, None)))
+        + section(spent(orchard))
+        + section(spent(inputs).chain(made))
 }
 
-/// What `outputs` send to addresses, and what they keep in the wallet as change. `None` if the
-/// values overflow.
-fn totals(outputs: &[ReviewedOutput]) -> Option<(u64, u64)> {
-    let total = |change: bool| {
-        let outputs = outputs.iter();
-        let values = outputs.filter(|output| output.address.is_none() == change);
-        values
-            .map(|output| output.value)
-            .try_fold(0u64, u64::checked_add)
-    };
-    Some((total(false)?, total(true)?))
+/// The value of those of `outputs` that are change, or of those that aren't. `None` if it
+/// overflows.
+fn total<'a>(outputs: impl Iterator<Item = &'a ReviewedOutput>, change: bool) -> Option<u64> {
+    let values = outputs.filter(|output| output.change == change);
+    values
+        .map(|output| output.value)
+        .try_fold(0u64, u64::checked_add)
 }
 
 /// What the screen shows for the recipient of `output`. An internal address means nothing to
@@ -218,16 +320,32 @@ fn recipient(output: &ReviewedOutput) -> &str {
     output.address.as_deref().unwrap_or("<internal-address>")
 }
 
+/// `output` as the screen lists it.
+fn listed(output: &ReviewedOutput) -> ParsedTo {
+    ParsedTo::new(
+        recipient(output).to_owned(),
+        zec(output.value),
+        output.value,
+        output.change,
+        false,
+        output.memo.clone(),
+        output.mine,
+    )
+}
+
 /// The request in the form of the Zcash transaction screen, once [`check`] passed it with the
-/// SigHash `checked`. A transaction lists the notes it spends and every output under Ironwood.
-/// A key switch also says how much stays in the wallet, and lists the old Orchard notes it
-/// spends under Orchard.
+/// SigHash `checked`. A transaction lists the notes it spends and every shielded output under
+/// Ironwood, and the transparent coins that it spends and makes under Transparent. Its amount is
+/// what addresses get or, if none does, what its coins add to the wallet's shielded balance. A key
+/// switch also says how much stays in the wallet, and lists the old Orchard notes it spends under
+/// Orchard.
 pub(super) fn display(
     data: &[u8],
     ufvk: &str,
+    vault_key: Option<&str>,
     checked: &[u8; 32],
 ) -> Result<DisplayPczt, ZcashError> {
-    let review = check(data, ufvk, 0, false)?;
+    let review = check(data, ufvk, vault_key, 0, false)?;
     if review.sighash != *checked {
         return Err(refused("the transaction isn't the one that was checked"));
     }
@@ -239,29 +357,30 @@ pub(super) fn display(
     };
     let orchard = (!review.orchard_inputs.is_empty())
         .then(|| ParsedOrchard::new(spent(&review.orchard_inputs), Vec::new()));
-    let to = review
-        .outputs
-        .iter()
-        .map(|output| {
-            ParsedTo::new(
-                recipient(output).to_owned(),
-                zec(output.value),
-                output.value,
-                output.address.is_none(),
-                false,
-                output.memo.clone(),
-                output.mine,
-            )
-        })
-        .collect();
-    let (sent, kept) =
-        totals(&review.outputs).ok_or_else(|| refused("the transaction's outputs overflow"))?;
-    let pays = review.outputs.iter().any(|output| output.address.is_some());
+    let coins = (!review.coins.is_empty() || review.made.is_some()).then(|| {
+        let from = review.coins.iter().map(|coins| {
+            let address = Some(coins.address.clone());
+            ParsedFrom::new(address, zec(coins.value), coins.value, true)
+        });
+        ParsedTransparent::new(from.collect(), review.made.iter().map(listed).collect())
+    });
+    let to = review.outputs.iter().map(listed).collect();
+    let overflow = || refused("the transaction's outputs overflow");
+    let paid = || review.outputs.iter().chain(&review.made);
+    let sent = total(paid(), false).ok_or_else(overflow)?;
+    let kept = total(review.outputs.iter(), true).ok_or_else(overflow)?;
+    let amount = if paid().any(|output| !output.change) {
+        zec(sent)
+    } else if !review.coins.is_empty() {
+        zec(kept)
+    } else {
+        String::new()
+    };
     let mut display = DisplayPczt::from(&ParsedPczt::new(
-        None,
+        coins,
         orchard,
         Some(ParsedOrchard::new(spent(&review.inputs), to)),
-        if pays { zec(sent) } else { String::new() },
+        amount,
         zec(review.fee),
         false,
     ));
@@ -291,7 +410,11 @@ pub(super) fn sign(
     let mut stored = vec![0; RECORD_BYTES];
     // A record that can't be read stays zero, which fails its check and is rebuilt.
     read_record(&mut stored);
-    let answer = review::answer(&secrets, &stored, data, checked, prover::prove);
+    let coins = SeedKeys {
+        seed,
+        vault: OnceCell::new(),
+    };
+    let answer = review::answer(&secrets, &coins, &stored, data, checked, prover::prove);
     if let Some(rebuilt) = answer.rebuilt {
         // A failed write only costs the next signature a rebuild.
         write_record(&rebuilt.bytes);
@@ -469,22 +592,30 @@ mod tests {
         ReviewedOutput {
             address: Some("u".repeat(141)),
             value,
+            change: false,
             mine: false,
             memo: memo.map(Into::into),
         }
     }
 
-    /// The screen lays out a transaction with a full memo to each of two recipients, and a key
-    /// switch of 40 notes. A memo of 300 line feeds is refused, and so are 24 recipients.
+    /// The screen lays out a transaction with a full memo to each of two recipients, a key switch of
+    /// 40 notes and coins from 40 transparent addresses. A memo of 300 line feeds is refused, and
+    /// so are 24 recipients.
     #[test]
     fn bounds_the_review() {
+        let height = |notes: (usize, usize), outputs: &[ReviewedOutput]| {
+            height(core::iter::empty(), notes.0, notes.1, outputs)
+        };
         let words = "a ".repeat(256);
         let feeds = "\n".repeat(300);
-        assert!(height(0, 2, &[output(1, Some(&words)), output(1, Some(&words))]) <= MAX_HEIGHT);
-        assert!(height(20, 20, &[output(1, None), output(1, None)]) <= MAX_HEIGHT);
-        assert!(height(0, 2, &[output(1, Some(&feeds))]) > MAX_HEIGHT);
+        assert!(height((0, 2), &[output(1, Some(&words)), output(1, Some(&words))]) <= MAX_HEIGHT);
+        assert!(height((20, 20), &[output(1, None), output(1, None)]) <= MAX_HEIGHT);
+        assert!(height((0, 2), &[output(1, Some(&feeds))]) > MAX_HEIGHT);
         let many: Vec<_> = (0..24).map(|_| output(1, None)).collect();
-        assert!(height(0, 2, &many) > MAX_HEIGHT);
+        assert!(height((0, 2), &many) > MAX_HEIGHT);
+        let address = "t".repeat(35);
+        let coins = core::iter::repeat(address.as_str()).take(40);
+        assert!(super::height(coins, 0, 2, &[output(1, None)]) <= MAX_HEIGHT);
     }
 
     /// What goes to an address, even one of the wallet's own, is sent, and only change is kept.
@@ -493,8 +624,11 @@ mod tests {
         let mut mine = output(20, None);
         mine.mine = true;
         let mut change = output(300, None);
-        change.address = None;
-        assert_eq!(totals(&[output(1, None), mine, change]), Some((21, 300)));
-        assert_eq!(totals(&[output(u64::MAX, None), output(1, None)]), None);
+        change.change = true;
+        let outputs = [output(1, None), mine, change];
+        assert_eq!(total(outputs.iter(), false), Some(21));
+        assert_eq!(total(outputs.iter(), true), Some(300));
+        let overflows = [output(u64::MAX, None), output(1, None)];
+        assert_eq!(total(overflows.iter(), false), None);
     }
 }

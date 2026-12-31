@@ -1,6 +1,7 @@
 //! The transaction that the device builds from a request, and its txid and SigHash: a v7
 //! transaction (ZIP 248) with one JoinSplit bundle and a fee, as Common encodes it. A key
-//! switch that spends old Orchard notes has an OrchardRecovery bundle too.
+//! switch that spends old Orchard notes has an OrchardRecovery bundle too, and a payment that
+//! spends or makes transparent coins a transparent bundle.
 //!
 //! No spec defines these bundles yet. The JoinSplit's follows the Ironwood bundle's shape. Their
 //! variants, flags and digests are Common's `ironwood_joinsplit` ones.
@@ -19,10 +20,15 @@ use orchard::{
     Address, Note,
 };
 
-use crate::wire::{self, Notes, OrchardNotes, To};
+use crate::{
+    coins::Lock,
+    wire::{self, Notes, OrchardNotes, To},
+};
 
 /// NU9's consensus branch id, a placeholder that only test networks run.
 pub(crate) const CONSENSUS_BRANCH_ID: u32 = 0x3d9f_4c21;
+/// ZIP 248's transparent bundle, which holds the PQ transparent coins too.
+const TRANSPARENT_BUNDLE: (u64, u64) = (0, 0);
 /// The JoinSplit bundle's v7 type and variant: an Ironwood (type 4) variant.
 const JOINSPLIT_BUNDLE: (u64, u64) = (4, 1);
 /// The OrchardRecovery bundle's v7 type and variant: an Orchard (type 3) variant.
@@ -181,8 +187,140 @@ impl OrchardSpend {
     }
 }
 
+/// A transparent coin that a transaction makes.
+#[derive(Clone, Copy)]
+pub(crate) struct MadeCoin {
+    /// Its value in zatoshis.
+    pub(crate) value: u64,
+    /// Who can spend it.
+    pub(crate) lock: Lock,
+}
+
+impl MadeCoin {
+    /// Its value, and then how the transaction has its lock.
+    fn encode(&self) -> Vec<u8> {
+        [&self.value.to_le_bytes()[..], &self.lock.encode()].concat()
+    }
+}
+
+/// A transparent coin that a transaction spends.
+#[derive(Clone, Copy)]
+pub(crate) struct SpentCoin {
+    /// The transaction that made it, and which of its outputs it is.
+    outpoint: [u8; 36],
+    /// The coin.
+    coin: MadeCoin,
+}
+
+/// The sequence number of every coin that a transaction spends: the final one.
+const SEQUENCE: [u8; 4] = [0xff; 4];
+
+impl SpentCoin {
+    /// The coin that a request asks to spend, which is locked with `lock`.
+    pub(crate) fn new(coin: &wire::Coin, lock: Lock) -> Self {
+        let mut outpoint = [0; 36];
+        outpoint[..32].copy_from_slice(&coin.txid);
+        outpoint[32..].copy_from_slice(&coin.index.to_le_bytes());
+        let value = coin.value;
+        Self {
+            outpoint,
+            coin: MadeCoin { value, lock },
+        }
+    }
+
+    /// What its own signature adds to the transaction's: the coin again, as the input at place `at`
+    /// of its kind.
+    fn context(&self, at: usize) -> Vec<u8> {
+        let tag = match self.coin.lock.is_pq() {
+            true => &b"ZTxPqSigContext_"[..],
+            false => &[],
+        };
+        let at = u16::try_from(at).expect("a request has at most 255 coins");
+        let coin = self.coin.encode();
+        [tag, &self.outpoint, &coin, &SEQUENCE, &at.to_le_bytes()].concat()
+    }
+}
+
+/// The transparent coins of a transaction.
+#[derive(Default)]
+pub(crate) struct Coins {
+    /// Those that it spends, with the PQ transparent ones last.
+    pub(crate) spent: Vec<SpentCoin>,
+    /// The one that it makes, if any.
+    pub(crate) made: Option<MadeCoin>,
+}
+
+impl Coins {
+    /// The spent coins that are PQ transparent, or those that aren't.
+    fn spent(&self, pq: bool) -> impl Iterator<Item = &SpentCoin> {
+        let coins = self.spent.iter();
+        coins.filter(move |spent| spent.coin.lock.is_pq() == pq)
+    }
+
+    /// Whether one signature is for all of them: nodes take that for several PQ transparent coins
+    /// at one address, when the transaction spends no others.
+    fn share_signature(&self) -> bool {
+        let first = self.spent.first().map(|spent| spent.coin.lock);
+        let same = |spent: &SpentCoin| Some(spent.coin.lock) == first;
+        self.spent.len() > 1
+            && first.is_some_and(|lock| lock.is_pq())
+            && self.spent.iter().all(same)
+    }
+
+    /// What they add to the shielded pools, in zatoshis.
+    fn value_balance(&self) -> Result<i64, String> {
+        let value = |coin: &MadeCoin| i64::try_from(coin.value).map_err(|_| "a coin is too large");
+        let made = self.made.as_ref().map_or(Ok(0), value)?;
+        let sum = self.spent.iter().try_fold(-made, |sum, spent| {
+            let sum = sum.checked_add(value(&spent.coin)?);
+            sum.ok_or("the value balances overflow")
+        });
+        Ok(sum?)
+    }
+
+    /// The transparent bundle's effects digest: the ordinary coins as in v5 transactions, then the
+    /// PQ transparent ones and, unless it only makes coins, the lock time 0.
+    fn effects_digest(&self) -> [u8; 32] {
+        let outpoints = |pq| self.spent(pq).map(|spent| spent.outpoint);
+        let made = |pq| self.made.iter().filter(move |coin| coin.lock.is_pq() == pq);
+        let sequences: Vec<_> = self.spent(false).flat_map(|_| SEQUENCE).collect();
+        let mut pq = compact_size(self.spent(true).count() as u64);
+        for outpoint in outpoints(true) {
+            pq.extend(outpoint);
+            pq.extend(SEQUENCE);
+        }
+        pq.extend(compact_size(made(true).count() as u64));
+        pq.extend(made(true).flat_map(MadeCoin::encode));
+        let made: Vec<_> = made(false).flat_map(MadeCoin::encode).collect();
+        let lock_time = match self.spent.is_empty() {
+            true => &[][..],
+            false => &[0; 4],
+        };
+        let spent = outpoints(false).collect::<Vec<_>>().concat();
+        hash(
+            b"ZTxIdTranspaH_v7",
+            &[
+                &hash(b"ZTxIdPrevoutHash", &[&spent]),
+                &hash(b"ZTxIdSequencHash", &[&sequences]),
+                &hash(b"ZTxIdOutputsHash", &[&made]),
+                &hash(b"ZTxIdPqTrnspHash", &[&pq]),
+                lock_time,
+            ],
+        )
+    }
+
+    /// The hash of the PQ transparent coins that the transaction spends.
+    fn spent_pq_digest(&self) -> [u8; 32] {
+        let coins: Vec<_> = self
+            .spent(true)
+            .flat_map(|spent| spent.coin.encode())
+            .collect();
+        hash(b"ZTxPqSpentOutHsh", &[&coins])
+    }
+}
+
 /// A v7 transaction before its proofs are in: one JoinSplit bundle, a fee and, in a key
-/// switch, the old Orchard notes it spends.
+/// switch, the old Orchard notes it spends, or a payment's transparent coins.
 pub(crate) struct Transaction {
     /// The last height it may be mined at.
     expiry_height: u32,
@@ -194,19 +332,22 @@ pub(crate) struct Transaction {
     orchard: Vec<OrchardSpend>,
     /// The JoinSplits' effects.
     joinsplits: Vec<JoinSplit>,
-    /// What leaves the Orchard pool and the Ironwood pool.
-    balances: [i64; 2],
+    /// The transparent coins, which have a bundle of their own unless there are none.
+    coins: Coins,
+    /// What leaves the transparent side, the Orchard pool and the Ironwood pool.
+    balances: [i64; 3],
 }
 
 impl Transaction {
-    /// The transaction with these effects. Refuses one that spends a note twice, and one that
-    /// adds value to the pools or releases another amount than its fee.
+    /// The transaction with these effects. Refuses one that spends a note or a coin twice, and one
+    /// that adds value to the pools or releases another amount than its fee.
     pub(crate) fn new(
         expiry_height: u32,
         fee: u64,
         commitment: Option<[u8; 64]>,
         orchard: Vec<OrchardSpend>,
         joinsplits: Vec<JoinSplit>,
+        coins: Coins,
     ) -> Result<Self, String> {
         // Each pool has its own nullifiers.
         let old: Vec<_> = orchard.iter().flat_map(|spend| spend.nullifiers).collect();
@@ -219,9 +360,14 @@ impl Transaction {
                 return Err("the transaction spends a note twice".into());
             }
         }
-        // The JoinSplits put what leaves the Orchard pool into Ironwood notes, so only the sum
-        // over both pools can't be negative.
+        let outpoints: Vec<_> = coins.spent.iter().map(|spent| spent.outpoint).collect();
+        if (outpoints.iter().enumerate()).any(|(at, coin)| outpoints[..at].contains(coin)) {
+            return Err("the transaction spends a coin twice".into());
+        }
+        // The JoinSplits put what the others release into Ironwood notes, or take out what a coin
+        // gets, so only the sum over all of them can't be negative.
         let balances = [
+            coins.value_balance()?,
             sum(orchard.iter().map(|spend| spend.value_balance))?,
             sum((joinsplits.iter()).map(|joinsplit| joinsplit.value_balance))?,
         ];
@@ -236,6 +382,7 @@ impl Transaction {
             fee,
             orchard,
             joinsplits,
+            coins,
             balances,
         })
     }
@@ -266,6 +413,10 @@ impl Transaction {
             deltas.extend(value.to_le_bytes());
         }
         let mut bundles = Vec::new();
+        if !self.coins.spent.is_empty() || self.coins.made.is_some() {
+            bundles.extend(bundle_id(TRANSPARENT_BUNDLE));
+            bundles.extend(self.coins.effects_digest());
+        }
         if !self.orchard.is_empty() {
             let spends: Vec<_> = self.orchard.iter().flat_map(OrchardSpend::encode).collect();
             bundles.extend(bundle_id(ORCHARD_BUNDLE));
@@ -285,28 +436,56 @@ impl Transaction {
         )
     }
 
-    /// The SigHash that every proof and the device's signature bind: ZIP 248's variant 0
-    /// signature digest for the JoinSplit bundle, with an empty signature context. The txid
-    /// in it covers the effects of the OrchardRecovery bundle too.
+    /// The SigHash that every proof and the device's signature bind: that of the JoinSplit bundle,
+    /// with an empty signature context. The txid in it covers the effects of the other bundles too.
     pub(crate) fn sighash(&self) -> [u8; 32] {
+        self.signature_digest(JOINSPLIT_BUNDLE, &[])
+    }
+
+    /// What to sign for each transparent coin that it spends, or `None` for one that the
+    /// signature of the first is for too, see [`Coins::share_signature`].
+    pub(crate) fn coin_sighashes(&self) -> Vec<Option<[u8; 32]>> {
+        if self.coins.share_signature() {
+            // Variant 1 names no coin beside the hash of them all.
+            let coins = self.coins.spent_pq_digest();
+            let parts: [&[u8]; 4] = [&[1], &self.txid(), &coins, &bundle_id(TRANSPARENT_BUNDLE)];
+            let mut digests = vec![None; self.coins.spent.len()];
+            digests[0] = Some(hash(b"ZcashSigHash_v7_", &parts));
+            return digests;
+        }
+        let of_kind = |pq| self.coins.spent(pq).enumerate();
+        (of_kind(false).chain(of_kind(true)))
+            .map(|(at, spent)| Some(self.signature_digest(TRANSPARENT_BUNDLE, &spent.context(at))))
+            .collect()
+    }
+
+    /// ZIP 248's variant 0 signature digest for `bundle` with this signature context. It covers the
+    /// value and the lock of every transparent coin that the transaction spends.
+    fn signature_digest(&self, bundle: (u64, u64), context: &[u8]) -> [u8; 32] {
+        let (mut amounts, mut scripts) = (Vec::new(), Vec::new());
+        for spent in self.coins.spent(false) {
+            amounts.extend(spent.coin.value.to_le_bytes());
+            scripts.extend(spent.coin.lock.encode());
+        }
         hash(
             b"ZcashSigHash_v7_",
             &[
                 &[0],
                 &self.txid(),
-                // No transparent or PQ transparent inputs.
-                &hash(b"ZTxTrAmountsHash", &[]),
-                &hash(b"ZTxTrScriptsHash", &[]),
-                &hash(b"ZTxPqSpentOutHsh", &[]),
-                &bundle_id(JOINSPLIT_BUNDLE),
+                &hash(b"ZTxTrAmountsHash", &[&amounts]),
+                &hash(b"ZTxTrScriptsHash", &[&scripts]),
+                &self.coins.spent_pq_digest(),
+                &bundle_id(bundle),
+                context,
             ],
         )
     }
 
     /// The nonzero value pool deltas, in bundle type order.
     fn value_pool_deltas(&self) -> Vec<((u64, u64), i64)> {
-        let [orchard, joinsplits] = self.balances;
+        let [coins, orchard, joinsplits] = self.balances;
         [
+            (TRANSPARENT_BUNDLE, coins),
             (ORCHARD_BUNDLE, orchard),
             (JOINSPLIT_BUNDLE, joinsplits),
             (FEE_BUNDLE, -(self.fee as i64)),

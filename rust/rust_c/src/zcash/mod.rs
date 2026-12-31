@@ -110,12 +110,19 @@ pub unsafe extern "C" fn generate_zcash_transparent_address(
     }
 }
 
+/// The hex key of the vault, unless the device has none and `vault_key` is null.
+#[cfg(feature = "cypherpunk")]
+fn recover_vault_key(vault_key: PtrString) -> Option<String> {
+    (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) })
+}
+
 #[no_mangle]
 #[cfg(feature = "cypherpunk")]
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     tx: PtrUR,
     ufvk: PtrString,
     seed_fingerprint: PtrBytes,
+    vault_key: PtrString,
     account_index: u32,
     disabled: bool,
     over_usb: bool,
@@ -135,7 +142,9 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
     if hw_key::handles(&data) {
-        return match hw_key::check(&data, &ufvk_text, account_index, over_usb) {
+        let vault_key = recover_vault_key(vault_key);
+        let vault_key = vault_key.as_deref();
+        return match hw_key::check(&data, &ufvk_text, vault_key, account_index, over_usb) {
             Ok(review) => {
                 let mut checked = ZcashCheckedPczt::new(data);
                 checked.hw_key_sighash = review.sighash;
@@ -236,14 +245,16 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
     if hw_key::handles(bytes) {
-        return match hw_key::display(bytes, &ufvk_text, &checked.hw_key_sighash) {
+        let vault_key = recover_vault_key(vault_key);
+        let vault_key = vault_key.as_deref();
+        return match hw_key::display(bytes, &ufvk_text, vault_key, &checked.hw_key_sighash) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
         };
     }
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
-        let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
+        let vault_key = recover_vault_key(vault_key);
         return match bonsai::display(bytes, seed_fingerprint, 0, &ufvk_text, vault_key.as_deref()) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
