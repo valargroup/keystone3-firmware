@@ -75,7 +75,7 @@ pub struct Review {
     pub inputs: Vec<u64>,
     /// The same for the old Orchard notes that a key switch spends.
     pub orchard_inputs: Vec<u64>,
-    /// Each shielded output, but the padding and change without a value.
+    /// What each address gets, and the change. Leaves out padding and change without a value.
     pub outputs: Vec<ReviewedOutput>,
     /// The transparent coin that it makes, if any.
     pub made: Option<ReviewedOutput>,
@@ -116,11 +116,12 @@ pub struct ReviewedCoins {
     pub value: u64,
 }
 
-/// An output of a transaction.
+/// What a transaction pays to one address, or its change. A payment that takes several JoinSplits
+/// has an output in each, which the user entered as one amount.
 pub struct ReviewedOutput {
     /// The address that it pays, or `None` for change to the wallet's new address.
     pub address: Option<String>,
-    /// Its value in zatoshis.
+    /// The value in zatoshis.
     pub value: u64,
     /// Whether it's change. A transparent coin's goes back to an address that the transaction
     /// spends from.
@@ -134,7 +135,8 @@ pub struct ReviewedOutput {
 /// Builds the transaction that `request` asks for with `keys`, for the device to show. Refuses
 /// one that spends a note that isn't at the wallet's old addresses for a key switch, or its new
 /// ones for a payment, one with a coin at a key that `coin_keys` don't have, one that spends Orchard
-/// notes along with Ironwood notes or to pay someone, and one that isn't what the wallet expects.
+/// notes along with Ironwood notes or to pay someone, one with hybrid change that pays no hybrid
+/// address, and one that isn't what the wallet expects.
 pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Review, String> {
     let request = Request::decode(request)?;
     let key_switch = request.orchard.is_some();
@@ -152,14 +154,32 @@ pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Re
                 To::Change => None,
                 To::Address(text) => Some(text.clone()),
             };
+            let memo = shown_memo(&output.memo)?;
+            // Only the first note of a payment has its memo. Another memo needs a row of its own.
+            let listed = outputs.iter_mut().find(|listed: &&mut ReviewedOutput| {
+                listed.address == address && (memo.is_none() || listed.memo == memo)
+            });
+            if let Some(listed) = listed {
+                let value = listed.value.checked_add(output.value);
+                listed.value = value.ok_or("the transaction's outputs overflow")?;
+                continue;
+            }
             outputs.push(ReviewedOutput {
                 change: address.is_none(),
                 mine: address.is_some() && keys.new.scope_for_address(to).is_some(),
                 address,
                 value: output.value,
-                memo: shown_memo(&output.memo)?,
+                memo,
             });
         }
+    }
+    // The wallet picks the key of such change, so it's only for the payments that need it.
+    let hybrid = |to: fn(&To) -> bool| {
+        let mut outputs = request.joinsplits.iter().flat_map(|notes| &notes.outputs);
+        outputs.any(|output| output.note_key.is_some() && to(&output.to))
+    };
+    if hybrid(|to| matches!(to, To::Change)) && !hybrid(|to| matches!(to, To::Address(_))) {
+        return Err("hybrid change is only for a payment to a hybrid address".into());
     }
     let (mut orchard_inputs, mut orchard) = (Vec::new(), Vec::new());
     for notes in request.orchard.iter().flatten() {
@@ -843,6 +863,47 @@ mod tests {
             other.joinsplits[0].outputs[0].to = to;
             assert_eq!(refusal(&other).as_deref(), Some(differently));
         }
+        let mut elsewhere = hybrid_payment();
+        elsewhere.joinsplits[0].outputs[0].to = entered();
+        elsewhere.joinsplits[0].outputs[0].note_key = None;
+        let only = "hybrid change is only for a payment to a hybrid address";
+        assert_eq!(refusal(&elsewhere).as_deref(), Some(only));
+    }
+
+    /// A payment that takes three JoinSplits shows what its address gets once, and so its change.
+    #[test]
+    fn a_split_payment_is_listed_once() {
+        let mut split = payment();
+        split.joinsplits.clear();
+        for (salt, memo) in (1..).step_by(10).zip([&b"Lunch"[..], b"\xf6", b"\xf6"]) {
+            let outputs = vec![(entered(), 60_000, memo), (To::Change, 40_000, b"\xf6")];
+            let mut part = notes(spent(&new_fvk(), 2), outputs);
+            for (salt, input) in (salt..).zip(&mut part.inputs) {
+                *input = note(&new_fvk(), input.value().inner(), salt, NoteVersion::V3);
+            }
+            split.joinsplits.push(part);
+        }
+        split.fee = 30_000;
+        let shown = |request: &Request| {
+            let outputs = reviewed(request).unwrap().outputs.into_iter();
+            let outputs = outputs.map(|output| (output.value, output.change, output.memo));
+            outputs.collect::<Vec<_>>()
+        };
+        let lunch = Some("Lunch".into());
+        assert_eq!(
+            shown(&split),
+            [(180_000, false, lunch.clone()), (120_000, true, None)]
+        );
+
+        // No memo is left out.
+        split.joinsplits[2].outputs[0].memo = memo(b"Dinner");
+        let dinner = Some("Dinner".into());
+        let apart = [
+            (120_000, false, lunch),
+            (120_000, true, None),
+            (60_000, false, dinner),
+        ];
+        assert_eq!(shown(&split), apart);
     }
 
     /// The device signs the SigHash it computed and the range of every JoinSplit's inputs, the
