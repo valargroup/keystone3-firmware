@@ -133,8 +133,8 @@ pub struct ReviewedOutput {
 
 /// Builds the transaction that `request` asks for with `keys`, for the device to show. Refuses
 /// one that spends a note that isn't at the wallet's old addresses for a key switch, or its new
-/// ones for a payment, one with a coin at a key that `coin_keys` don't have, and one that isn't
-/// what the wallet expects.
+/// ones for a payment, one with a coin at a key that `coin_keys` don't have, one that spends Orchard
+/// notes along with Ironwood notes or to pay someone, and one that isn't what the wallet expects.
 pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Review, String> {
     let request = Request::decode(request)?;
     let key_switch = request.orchard.is_some();
@@ -165,6 +165,15 @@ pub fn check(keys: &Keys, coin_keys: &dyn CoinKeys, request: &[u8]) -> Result<Re
     for notes in request.orchard.iter().flatten() {
         orchard.push(OrchardSpend::build(&keys.old, notes)?);
         orchard_inputs.extend(values(notes));
+    }
+    // The amount that leaves the Orchard pool is public, so nothing else may go with it.
+    if !orchard.is_empty() {
+        if !inputs.is_empty() {
+            return Err("the transaction spends Orchard and Ironwood notes".into());
+        }
+        if outputs.iter().any(|output| output.address.is_some()) {
+            return Err("the transaction pays an address from Orchard notes".into());
+        }
     }
     let (coins, spent, made) = coins(coin_keys, &request.coins, keys.network)?;
     let (approval, commitment) = if key_switch {
@@ -634,6 +643,17 @@ mod tests {
         request(vec![notes], Some(vec![]))
     }
 
+    /// A key switch of wallet 7's Orchard notes, all to its new address.
+    fn orchard_key_switch() -> Request {
+        let inputs = (1..=10).map(|salt| note(&fvk(7), 0, salt, NoteVersion::V3));
+        let outputs = vec![
+            (To::Change, 80_000, &b"\xf6"[..]),
+            (To::Padding(theirs()), 0, b"\xf6"),
+        ];
+        let notes = notes(inputs.collect(), outputs);
+        request(vec![notes], Some(vec![orchard_notes()]))
+    }
+
     /// Reviews `request` for wallet 7.
     fn reviewed(request: &Request) -> Result<Review, String> {
         check(&unlocked(), &CoinSecrets(7), &encode(request))
@@ -702,19 +722,14 @@ mod tests {
         ];
         let mut payment = request(vec![notes(spent(&new_fvk(), 5), outputs)], None);
         payment.sighash = Some(reviewed(&payment).unwrap().sighash);
-        let keeps = vec![
-            (To::Change, 190_000, &b"\xf6"[..]),
-            (To::Padding(theirs()), 0, b"\xf6"),
-        ];
-        let keeps = notes(spent(&fvk(7), KEY_SWITCH_INPUTS), keeps);
-        let key_switch = request(vec![keeps], Some(vec![orchard_notes()]));
 
         let longest = core::str::from_utf8(&longest).unwrap();
-        for (request, encoded, sighash, orchard, outputs) in [
+        for (request, encoded, sighash, ironwood, orchard, outputs) in [
             (
                 payment,
                 "69137d0ab8925531f251742e5dd41544a9f0913422e4d86fb229cfd6ecc2f15f",
                 "42a63d1971cc599169b5964a2913e282d80f0b9a5738d389645be540a3b86cbe",
+                &[70_000, 40_000][..],
                 &[][..],
                 &[
                     (Some(&both), 50_000, false, Some("Invoice 42\nThanks, Bob!")),
@@ -727,6 +742,7 @@ mod tests {
                 paying_key_switch(),
                 "fade9528340ca8258252e5ab960691ec145c6cc34574d4e1b695f001a6b6b6f8",
                 "df1324f02c5c2e16aa7a3ccfdd9a218afdb32d0a355b3d02fdbcd1f8a52dfb9c",
+                &[70_000, 40_000],
                 &[],
                 &[
                     (Some(&both), 60_000, false, Some("Lunch")),
@@ -734,18 +750,19 @@ mod tests {
                 ],
             ),
             (
-                key_switch,
-                "10e3fad58522defb7d16443f79a514b82ee1578100d8bab11b643257379f7add",
-                "1fb2f55bb2fe118ea3d990cd5f2f78f1d117786236db214f52469a9dfc6e3361",
+                orchard_key_switch(),
+                "abb95f6ecfb531baf852d2e19badc87edc1a6d35812f82b7afc4f0969f9c62c1",
+                "d08f79967715ca358722cb2fe89b6501f72eccacdc22b9d4c60abaa73fc40f11",
+                &[],
                 &[60_000, 30_000],
-                &[(None, 190_000, false, None)],
+                &[(None, 80_000, false, None)],
             ),
         ] {
             let review = reviewed(&request).unwrap();
             let built = [digest(&encode(&request)), hex::encode(review.sighash)];
             assert_eq!(built, [encoded, sighash]);
             assert_eq!(review.is_key_switch(), request.orchard.is_some());
-            assert_eq!(review.inputs, [70_000, 40_000]);
+            assert_eq!(review.inputs, ironwood);
             assert_eq!(review.orchard_inputs, orchard);
             assert_eq!(review.fee, 10_000);
             let shown = review.outputs.iter().map(|output| {
@@ -1309,7 +1326,7 @@ mod tests {
                 not_ours,
             ),
             (
-                changed(paying_key_switch(), &|r| {
+                changed(orchard_key_switch(), &|r| {
                     let mut notes = orchard_notes();
                     notes[1] = note(&fvk(9), 30_000, 22, v2);
                     r.orchard = Some(vec![notes]);
@@ -1321,7 +1338,7 @@ mod tests {
                 twice,
             ),
             (
-                changed(paying_key_switch(), &|r| {
+                changed(orchard_key_switch(), &|r| {
                     r.orchard = Some(vec![orchard_notes(), orchard_notes()])
                 }),
                 twice,
@@ -1331,11 +1348,22 @@ mod tests {
                 adds,
             ),
             (
-                changed(paying_key_switch(), &|r| {
-                    r.orchard = Some(vec![orchard_notes()]);
-                    r.joinsplits[0].outputs[1].value = 190_000;
+                changed(orchard_key_switch(), &|r| {
+                    r.joinsplits[0].outputs[0].value = 100_000
                 }),
                 adds,
+            ),
+            (
+                changed(orchard_key_switch(), &|r| {
+                    r.joinsplits[0].inputs[1] = note(&fvk(7), 1, 2, v3)
+                }),
+                "the transaction spends Orchard and Ironwood notes",
+            ),
+            (
+                changed(orchard_key_switch(), &|r| {
+                    r.joinsplits[0].outputs[0].to = entered()
+                }),
+                "the transaction pays an address from Orchard notes",
             ),
             (
                 changed(payment(), &|r| r.fee = 5_000),
