@@ -587,6 +587,26 @@ mod tests {
         }
     }
 
+    /// The keys of the coins that the device knows without the seed are those it signs with.
+    #[test]
+    fn knows_its_coins_without_the_seed() {
+        let seed = [7; 32];
+        let coins = SeedKeys {
+            seed: &seed,
+            vault: OnceCell::new(),
+        };
+        let ufvk = derive_ufvk(&MainNetwork, &seed, "m/32'/133'/0'").unwrap();
+        let stored = StoredKeys {
+            ufvk: UnifiedFullViewingKey::decode(&MainNetwork, &ufvk).ok(),
+            vault: None,
+        };
+        for (internal, index) in [(false, 0), (false, 7), (true, 0), (true, 7)] {
+            let key = coins.transparent(internal, index);
+            assert!(key.is_some());
+            assert_eq!(key, stored.transparent(internal, index));
+        }
+    }
+
     /// An output of `value` to an address with this `memo`.
     fn output(value: u64, memo: Option<&str>) -> ReviewedOutput {
         ReviewedOutput {
