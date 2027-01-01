@@ -6,16 +6,16 @@ description = "The Keystone side of the hardware wallet key switch: its Bonsai L
 
 [dependencies]
 # The key commitment, its trapdoor and the Bonsai key's derivation from `sk`, without the
-# prover. The circuit pins live in the workspace's [patch.crates-io].
-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet", "zip32-addresses"] }
+# prover.
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.13", default-features = false, features = ["backend-halo2", "hardware-wallet", "wallet", "zip32-addresses"] }
 # Only for its feature, which `zcash_vendor` sets on `pasta_curves` too. Inlined field
 # arithmetic outgrows the device's instruction cache, and made unlocking 25 s slower.
-zakura-pasta-curves = { version = "=8.0.0-alpha.10", default-features = false, features = ["uninline-portable"] }
+zakura-pasta-curves = { version = "=8.0.0-alpha.13", default-features = false, features = ["uninline-portable"] }
 bonsai = { package = "zpq-blake2-144", version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 blake2b_simd = { workspace = true }
 # The releases that orchard encrypts notes with.
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
-zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.10", default-features = false }
+zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.13", default-features = false }
 hex = { workspace = true }
 subtle = { version = "2.6", default-features = false }
 zeroize = { workspace = true }
