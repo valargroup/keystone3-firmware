@@ -5,7 +5,6 @@ use zcash_vendor::{
     orchard::keys::{SpendAuthorizingKey, SpendingKey},
     pasta_curves::{group::ff::PrimeField, Fp, Fq},
     zcash_protocol::consensus::{Network, NetworkConstants},
-    zip32::AccountId,
 };
 
 pub fn handles(data: &[u8]) -> bool {
@@ -26,7 +25,7 @@ pub struct Vote {
     nf: [u8; 32],
     rk: [u8; 32],
     alpha: Fq,
-    coin: u32,
+    network: Network,
 }
 
 pub fn check(data: &[u8], network: Network, account: u32, usb: bool) -> Result<Vote, ZcashError> {
@@ -53,7 +52,7 @@ pub fn check(data: &[u8], network: Network, account: u32, usb: bool) -> Result<V
         nf: field(329)?,
         rk: field(361)?,
         alpha,
-        coin,
+        network,
         fingerprint: hash.as_bytes().try_into().map_err(|_| invalid())?,
     })
 }
@@ -71,17 +70,22 @@ impl Vote {
     }
 
     /// Recheck the complete request against the one approved by the user.
-    pub fn sign(
-        self,
-        reviewed: &[u8; 32],
-        seed: &[u8],
-        switched: &[u8; 96],
-    ) -> Result<[u8; 64], ZcashError> {
+    pub fn sign(self, reviewed: &[u8; 32], seed: &[u8]) -> Result<[u8; 64], ZcashError> {
         if reviewed != &self.fingerprint {
             return Err(invalid());
         }
-        let sk = SpendingKey::from_zip32_seed(seed, self.coin, AccountId::ZERO)
-            .map_err(|_| invalid())?;
+        // Keep both keys inside this boundary. A caller supplies neither a
+        // viewing key nor a digest. Reject changed reviews before deriving keys.
+        use app_zcash_hw_key::{NetworkType, Secrets};
+        let network = match self.network {
+            Network::MainNetwork => NetworkType::Main,
+            Network::TestNetwork => NetworkType::Test,
+        };
+        let keys = Secrets::from_seed(seed, network).map_err(|_| invalid())?;
+        // The key-switch and signing libraries use distinct Orchard types.
+        let sk = SpendingKey::from_bytes(*keys.spending_key().to_bytes())
+            .into_option()
+            .ok_or_else(invalid)?;
         let ask = SpendAuthorizingKey::from(&sk);
 
         use zcash_vendor::{
@@ -92,7 +96,7 @@ impl Vote {
             },
             zip32::Scope,
         };
-        let fvk = FullViewingKey::from_bytes(switched).ok_or_else(invalid)?;
+
         let rk = SpendValidatingKey::from(&ask).randomize(&self.alpha);
         if <[u8; 32]>::from(&rk) != self.rk {
             return Err(invalid());
@@ -103,6 +107,8 @@ impl Vote {
         let seed = RandomSeed::from_bytes(self.rseed, &rho)
             .into_option()
             .ok_or_else(invalid)?;
+        let switched = keys.switched_viewing_key().ok_or_else(invalid)?;
+        let fvk = FullViewingKey::from_bytes(&switched).ok_or_else(invalid)?;
         let note = Note::from_parts(
             fvk.address_at(0u32, Scope::External),
             NoteValue::from_raw(1),

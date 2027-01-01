@@ -455,14 +455,7 @@ pub(super) fn sign(
 ) -> Result<Vec<u8>, ZcashError> {
     if app_zcash::vote::handles(data) {
         return app_zcash::vote::check(data, network, account, over_usb)?
-            .sign(
-                checked,
-                seed,
-                &secrets(seed, network)
-                    .map_err(|_| refused("Invalid vote account"))?
-                    .switched_viewing_key()
-                    .ok_or_else(|| refused("Invalid switched key"))?,
-            )
+            .sign(checked, seed)
             .map(|sig| sig.to_vec());
     }
     if over_usb || account != 0 {
@@ -758,6 +751,7 @@ fn voting_review_and_signature_bind_the_same_qr() {
             .len(),
         64
     );
+    assert!(sign(&data, &checked, 0, &[8; 64], false, network).is_err());
     assert!(sign(&data, &checked, 1, &seed, false, network).is_err());
     assert!(sign(&data, &checked, 0, &seed, true, network).is_err());
     assert!(sign(&data, &checked, 0, &seed, false, Network::MainNetwork).is_err());

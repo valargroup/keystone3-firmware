@@ -6,7 +6,8 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-halo2_poseidon = {version="0.2",default-features=false}
+halo2_poseidon = { version = "0.2", default-features = false, optional = true }
+app_zcash_hw_key = { workspace = true, optional = true }
 keystore = { workspace = true }
 rust_tools = { workspace = true }
 app_utils = { workspace = true }
@@ -45,6 +46,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 ] }
 
 [features]
+voting = ["cypherpunk", "dep:app_zcash_hw_key", "dep:halo2_poseidon"]
 default = ["cypherpunk"]
 multi_coins = ["zcash_vendor/multi_coins", "keystore/multi_coins"]
 cypherpunk = ["zcash_vendor/cypherpunk", "keystore/cypherpunk"]

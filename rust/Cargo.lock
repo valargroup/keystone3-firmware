@@ -522,6 +522,7 @@ name = "app_zcash"
 version = "0.1.0"
 dependencies = [
  "app_utils",
+ "app_zcash_hw_key",
  "bitcoin",
  "bitvec",
  "blake2b_simd",
