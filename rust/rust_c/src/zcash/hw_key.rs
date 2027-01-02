@@ -378,6 +378,23 @@ pub(super) fn display(
     checked: &[u8; 32],
     network: Network,
 ) -> Result<DisplayPczt, ZcashError> {
+    if app_zcash::vote::handles(data) {
+        let vote = app_zcash::vote::check(data, network, 0, false)?;
+        if &vote.fingerprint() != checked {
+            return Err(refused("Voting delegation changed after review"));
+        }
+        let mut display = DisplayPczt::from(&ParsedPczt::new(
+            None,
+            None,
+            None,
+            String::new(),
+            String::new(),
+            false,
+        ));
+        display.vote_round = convert_c_char(hex::encode(vote.round()));
+        display.vote_authority = convert_c_char(hex::encode(vote.authority()));
+        return Ok(display);
+    }
     let review = check(data, ufvk, vault_key, 0, false, network)?;
     if review.sighash != *checked {
         return Err(refused("the transaction isn't the one that was checked"));
@@ -436,6 +453,11 @@ pub(super) fn sign(
     over_usb: bool,
     network: Network,
 ) -> Result<Vec<u8>, ZcashError> {
+    if app_zcash::vote::handles(data) {
+        return app_zcash::vote::check(data, network, account, over_usb)?
+            .sign(checked, seed)
+            .map(|sig| sig.to_vec());
+    }
     if over_usb || account != 0 {
         return Err(refused(
             "only Zcash account 0 answers hardware wallet key requests",
@@ -705,4 +727,73 @@ mod tests {
         let overflows = [output(u64::MAX, None), output(1, None)];
         assert_eq!(total(overflows.iter(), false), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn voting_review_and_signature_bind_the_same_qr() {
+    let network = Network::TestNetwork;
+    let data = *include_bytes!("vote-test.bin");
+    let checked = app_zcash::vote::check(&data, network, 0, false)
+        .unwrap()
+        .fingerprint();
+    let request = app_zcash::vote::check(&data, network, 0, false).unwrap();
+    assert_eq!(request.round(), &data[264..296]);
+    assert_eq!(request.authority(), &data[232..264]);
+    let shown = display(&data, "", None, &checked, network).unwrap();
+    assert!(shown.ironwood.is_null());
+    assert!(!shown.vote_round.is_null());
+    assert!(!shown.vote_authority.is_null());
+    let seed = [7; 64];
+    assert_eq!(
+        sign(&data, &checked, 0, &seed, false, network)
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(sign(&data, &checked, 0, &[8; 64], false, network).is_err());
+    assert!(sign(&data, &checked, 1, &seed, false, network).is_err());
+    assert!(sign(&data, &checked, 0, &seed, true, network).is_err());
+    assert!(sign(&data, &checked, 0, &seed, false, Network::MainNetwork).is_err());
+    for offset in [8, 40, 72, 232, 264, 329, 361, 393, 1116] {
+        let mut changed = data;
+        changed[offset] ^= 1;
+        assert!(display(&changed, "", None, &checked, network).is_err());
+        assert!(sign(&changed, &checked, 0, &seed, false, network).is_err());
+    }
+
+    // The substituted nullifier comes from a funded switched receipt in the
+    // same test account. Even a fresh review cannot authorize it.
+    let mut payment = data;
+    payment[329..361].copy_from_slice(&[
+        225, 182, 74, 84, 175, 23, 213, 181, 4, 20, 121, 144, 60, 133, 3, 121, 244, 86, 57, 66,
+        246, 165, 55, 163, 60, 79, 158, 38, 52, 119, 234, 6,
+    ]);
+    let reviewed = app_zcash::vote::check(&payment, network, 0, false)
+        .unwrap()
+        .fingerprint();
+    assert!(sign(&payment, &reviewed, 0, &seed, false, network).is_err());
+    for offset in [8, 40, 72, 232, 264, 329, 361] {
+        let mut changed = data;
+        changed[offset] ^= 1;
+        if let Ok(v) = app_zcash::vote::check(&changed, network, 0, false) {
+            assert!(sign(&changed, &v.fingerprint(), 0, &seed, false, network).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a simulator voting request"]
+fn simulator_vote_request() {
+    let path = std::env::var("TX1_REQUEST").unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let network = Network::TestNetwork;
+    let checked = app_zcash::vote::check(&data, network, 0, false)
+        .unwrap()
+        .fingerprint();
+    let shown = display(&data, "", None, &checked, network).unwrap();
+    assert!(!shown.vote_round.is_null() && !shown.vote_authority.is_null());
+    let reply = sign(&data, &checked, 0, &[7; 64], false, network).unwrap();
+    std::fs::write(alloc::format!("{path}.reply"), reply).unwrap();
 }

@@ -104,6 +104,13 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
         last_view = CreateTransactionItemView(container, _("wallet_profile_network_title"), _("wallet_profile_network_test"), last_view);
     }
 
+    if (data->vote_round != NULL) {
+        last_view = CreateTransactionItemView(container, _("Delegate votes"), _("Account 0. Voting only. No funds move."), last_view);
+        last_view = CreateTransactionItemView(container, _("Round"), data->vote_round, last_view);
+        CreateTransactionItemView(container, _("Authority commitment"), data->vote_authority, last_view);
+        return;
+    }
+
     if (data->bonsai_network != NULL) {
         last_view = CreateTransactionItemView(container, _("Network"), data->bonsai_network, last_view);
     }

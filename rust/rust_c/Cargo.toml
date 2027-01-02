@@ -96,7 +96,7 @@ zcash_multi_coins = ["zcash", "app_zcash/multi_coins"]
 zcash_cypherpunk = ["zcash", "app_zcash/cypherpunk", "dep:app_zcash_bonsai"]
 # The hardware wallet key switch. Its protocol values are provisional, so only debug and
 # simulator builds carry it.
-zcash-hw-key = ["cypherpunk", "dep:app_zcash_hw_key", "dep:app_zcash_hw_key_prover"]
+zcash-hw-key = ["cypherpunk", "app_zcash/voting", "dep:app_zcash_hw_key", "dep:app_zcash_hw_key_prover"]
 monero = ["dep:app_monero"]
 avalanche = ["dep:app_avalanche"]
 iota = ["dep:app_iota", "dep:bcs"]

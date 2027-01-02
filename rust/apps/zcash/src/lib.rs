@@ -3,6 +3,8 @@ extern crate alloc;
 
 #[cfg(feature = "cypherpunk")]
 pub mod address_verification;
+#[cfg(feature = "voting")]
+pub mod vote;
 pub mod errors;
 pub mod pczt;
 #[cfg(any(feature = "cypherpunk", test))]

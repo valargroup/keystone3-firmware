@@ -174,7 +174,7 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
-    if hw_key::handles(&data) {
+    if hw_key::handles(&data) || app_zcash::vote::handles(&data) {
         // A request doesn't name its network, so while Testnet is on it's for that account.
         let (network, ufvk, vault_key) = match ufvks.testnet {
             Some(ufvk) => (Network::TestNetwork, ufvk, testnet_vault_key),
@@ -182,10 +182,16 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
         };
         let vault_key = recover_vault_key(vault_key);
         let vault_key = vault_key.as_deref();
-        return match hw_key::check(&data, ufvk, vault_key, account_index, over_usb, network) {
-            Ok(review) => {
+        let fingerprint = if app_zcash::vote::handles(&data) {
+            app_zcash::vote::check(&data, network, account_index, over_usb).map(|v| v.fingerprint())
+        } else {
+            hw_key::check(&data, ufvk, vault_key, account_index, over_usb, network)
+                .map(|v| v.sighash)
+        };
+        return match fingerprint {
+            Ok(hash) => {
                 let mut checked = ZcashCheckedPczt::new(data).with_network(network);
-                checked.hw_key_sighash = review.sighash;
+                checked.hw_key_sighash = hash;
                 *checked_pczt = checked.c_ptr();
                 TransactionCheckResult::new().c_ptr()
             }
@@ -291,7 +297,7 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
     #[cfg(feature = "zcash-hw-key")]
-    if hw_key::handles(bytes) {
+    if hw_key::handles(bytes) || app_zcash::vote::handles(bytes) {
         let vault_key = recover_vault_key(match network {
             Network::MainNetwork => vault_key,
             Network::TestNetwork => testnet_vault_key,
@@ -965,7 +971,7 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                 }
                 let signed = 'sign: {
                     #[cfg(feature = "zcash-hw-key")]
-                    if hw_key::handles(pczt_bytes) {
+                    if hw_key::handles(pczt_bytes) || app_zcash::vote::handles(pczt_bytes) {
                         break 'sign hw_key::sign(
                             pczt_bytes,
                             &checked.hw_key_sighash,
