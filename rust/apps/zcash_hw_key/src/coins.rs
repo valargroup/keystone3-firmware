@@ -13,7 +13,7 @@ use zcash_address::{
 };
 use zcash_protocol::consensus::NetworkType;
 
-use crate::{hybrid, secrets::NETWORK, wire::CoinKey};
+use crate::{hybrid, wire::CoinKey};
 
 pub use transparent::pq::output::SIGNING_CONTEXT;
 
@@ -73,12 +73,15 @@ impl Lock {
     }
 
     /// The lock that a payment to the address `text` makes, and the address as the screen shows
-    /// it. Refuses one on another network, and what [`TryFromAddress`] does.
-    pub(crate) fn entered(text: &str) -> Result<(Self, String), &'static str> {
+    /// it. Refuses one that isn't on `network`, and what [`TryFromAddress`] does.
+    pub(crate) fn entered(
+        text: &str,
+        network: NetworkType,
+    ) -> Result<(Self, String), &'static str> {
         let address = ZcashAddress::try_from_encoded(text);
         let address = address.map_err(|_| "a transparent output pays an invalid address")?;
         let shown = address.encode();
-        let lock = address.convert_if_network(NETWORK).map_err(|e| match e {
+        let lock = address.convert_if_network(network).map_err(|e| match e {
             ConversionError::IncorrectNetwork { .. } => {
                 "an output pays an address on another network"
             }
@@ -88,13 +91,13 @@ impl Lock {
         Ok((lock, shown))
     }
 
-    /// The address that the screen shows for it.
-    pub(crate) fn address(&self) -> String {
+    /// The address on `network` that the screen shows for it.
+    pub(crate) fn address(&self, network: NetworkType) -> String {
         match *self {
-            Self::P2pkh(hash) => ZcashAddress::from_transparent_p2pkh(NETWORK, hash).encode(),
-            Self::P2sh(hash) => ZcashAddress::from_transparent_p2sh(NETWORK, hash).encode(),
+            Self::P2pkh(hash) => ZcashAddress::from_transparent_p2pkh(network, hash).encode(),
+            Self::P2sh(hash) => ZcashAddress::from_transparent_p2sh(network, hash).encode(),
             Self::Pq(commitment) => {
-                pq_lookup::encode(NETWORK, PqReceiver::new(PqScheme::Bonsai, commitment))
+                pq_lookup::encode(network, PqReceiver::new(PqScheme::Bonsai, commitment))
             }
         }
     }
