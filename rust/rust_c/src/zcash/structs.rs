@@ -34,6 +34,9 @@ pub struct DisplayPczt {
     /// What a hardware wallet's key switch moves to the wallet's own new keys, which can be
     /// less than its balance. Null for anything else.
     pub kept_value: PtrString,
+    /// Displayed only for a checked, vote-only authorization.
+    pub vote_round: PtrString,
+    pub vote_authority: PtrString,
     /// The transaction is for Testnet. Set by the cypherpunk parse FFIs.
     pub testnet: bool,
 }
@@ -59,6 +62,8 @@ impl From<&ParsedPczt> for DisplayPczt {
             bonsai_network: null_mut(),
             bonsai_keys: null_mut(),
             kept_value: null_mut(),
+            vote_round: null_mut(),
+            vote_authority: null_mut(),
             testnet: false,
         }
     }
@@ -71,6 +76,8 @@ impl Free for DisplayPczt {
         free_str_ptr!(self.bonsai_network);
         free_str_ptr!(self.bonsai_keys);
         free_str_ptr!(self.kept_value);
+        free_str_ptr!(self.vote_round);
+        free_str_ptr!(self.vote_authority);
         free_display_ptr(self.transparent);
         free_display_ptr(self.orchard);
         free_display_ptr(self.ironwood);
