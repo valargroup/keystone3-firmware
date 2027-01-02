@@ -59,6 +59,8 @@ SimulatorFlashPath g_simulatorPathMap[] = {
     {SIMULATOR_USER1_SECRET_ADDR, PC_SIMULATOR_PATH "/user1_secret.json", StorageGetData, StorageSetData},
     {SPI_FLASH_RSA_USER1_DATA, PC_SIMULATOR_PATH "/user1_rsa.json", StorageGetData, StorageSetData,
      SPI_FLASH_RSA_SIZE_USER1_DATA},
+    {SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + 0 * SPI_FLASH_ADDR_EACH_SIZE, PC_SIMULATOR_PATH "/user1_zcash_hw_key.bin",
+     StorageGetData, StorageSetData, SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY},
 
     {SPI_FLASH_ADDR_USER2_DATA, PC_SIMULATOR_PATH "/user2_data.json", StorageGetDataSize, StorageSetDataSize},
     {SPI_FLASH_ADDR_USER2_DATA + 4, PC_SIMULATOR_PATH "/user2_data.json", StorageGetData, StorageSetData,
@@ -72,6 +74,8 @@ SimulatorFlashPath g_simulatorPathMap[] = {
     {SIMULATOR_USER2_SECRET_ADDR, PC_SIMULATOR_PATH "/user2_secret.json", StorageGetData, StorageSetData},
     {SPI_FLASH_RSA_USER2_DATA, PC_SIMULATOR_PATH "/user2_rsa.json", StorageGetData, StorageSetData,
      SPI_FLASH_RSA_SIZE_USER2_DATA},
+    {SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + 1 * SPI_FLASH_ADDR_EACH_SIZE, PC_SIMULATOR_PATH "/user2_zcash_hw_key.bin",
+     StorageGetData, StorageSetData, SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY},
 
     {SPI_FLASH_ADDR_USER3_DATA, PC_SIMULATOR_PATH "/user3_data.json", StorageGetDataSize, StorageSetDataSize},
     {SPI_FLASH_ADDR_USER3_DATA + 4, PC_SIMULATOR_PATH "/user3_data.json", StorageGetData, StorageSetData,
@@ -85,6 +89,8 @@ SimulatorFlashPath g_simulatorPathMap[] = {
     {SIMULATOR_USER3_SECRET_ADDR, PC_SIMULATOR_PATH "/user3_secret.json", StorageGetData, StorageSetData},
     {SPI_FLASH_RSA_USER3_DATA, PC_SIMULATOR_PATH "/user3_rsa.json", StorageGetData, StorageSetData,
      SPI_FLASH_RSA_SIZE_USER3_DATA},
+    {SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + 2 * SPI_FLASH_ADDR_EACH_SIZE, PC_SIMULATOR_PATH "/user3_zcash_hw_key.bin",
+     StorageGetData, StorageSetData, SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY},
 
     {DS28S60_DATA_ADDR, PC_SIMULATOR_PATH "/ds28s60.json", StorageGetData, StorageSetData},
     {ATECC608B_DATA_ADDR, PC_SIMULATOR_PATH "/atecc608b.json", StorageGetData, StorageSetData},

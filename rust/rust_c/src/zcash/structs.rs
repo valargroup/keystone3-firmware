@@ -21,6 +21,7 @@ pub struct DisplayPczt {
     pub transparent: Ptr<DisplayTransparent>,
     pub orchard: Ptr<DisplayOrchard>,
     pub ironwood: Ptr<DisplayOrchard>,
+    /// Empty for a hardware wallet's key switch that pays no one.
     pub total_transfer_value: PtrString,
     pub fee_value: PtrString,
     pub has_sapling: bool,
@@ -28,6 +29,9 @@ pub struct DisplayPczt {
     pub bonsai_network: PtrString,
     /// Set, in place of a payment, for a Bonsai key request.
     pub bonsai_keys: PtrString,
+    /// What a hardware wallet's key switch moves to the wallet's own new keys, which can be
+    /// less than its balance. Null for anything else.
+    pub kept_value: PtrString,
 }
 
 impl From<&ParsedPczt> for DisplayPczt {
@@ -50,6 +54,7 @@ impl From<&ParsedPczt> for DisplayPczt {
             has_sapling: pczt.get_has_sapling(),
             bonsai_network: null_mut(),
             bonsai_keys: null_mut(),
+            kept_value: null_mut(),
         }
     }
 }
@@ -60,6 +65,7 @@ impl Free for DisplayPczt {
         free_str_ptr!(self.fee_value);
         free_str_ptr!(self.bonsai_network);
         free_str_ptr!(self.bonsai_keys);
+        free_str_ptr!(self.kept_value);
         free_display_ptr(self.transparent);
         free_display_ptr(self.orchard);
         free_display_ptr(self.ironwood);
@@ -294,6 +300,10 @@ pub struct ZcashCheckedPczt {
     /// C never dereferences this.
     #[cfg(feature = "cypherpunk")]
     pub display: Ptr<BatchDisplayCache>,
+    /// The SigHash of the checked transaction of a hardware wallet key request, which the
+    /// display and sign stages must get again. Zero for anything else.
+    #[cfg(feature = "cypherpunk")]
+    pub hw_key_sighash: [u8; 32],
 }
 
 impl ZcashCheckedPczt {
@@ -304,6 +314,8 @@ impl ZcashCheckedPczt {
             data: VecFFI::from(data).c_ptr(),
             #[cfg(feature = "cypherpunk")]
             display: null_mut(),
+            #[cfg(feature = "cypherpunk")]
+            hw_key_sighash: [0; 32],
         }
     }
 

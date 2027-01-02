@@ -149,6 +149,10 @@ void SetLockTimeOut(uint32_t timeOut)
 {
 }
 
+void SetPageMinLockTimeOut(uint32_t timeOut)
+{
+}
+
 bool GetUsbDetectState(void)
 {
     return true;

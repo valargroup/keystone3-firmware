@@ -2,6 +2,8 @@ pub mod structs;
 
 #[cfg(feature = "cypherpunk")]
 mod bonsai;
+#[cfg(feature = "zcash-hw-key")]
+mod hw_key;
 
 use crate::common::{
     errors::RustCError,
@@ -108,12 +110,19 @@ pub unsafe extern "C" fn generate_zcash_transparent_address(
     }
 }
 
+/// The hex key of the vault, unless the device has none and `vault_key` is null.
+#[cfg(feature = "cypherpunk")]
+fn recover_vault_key(vault_key: PtrString) -> Option<String> {
+    (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) })
+}
+
 #[no_mangle]
 #[cfg(feature = "cypherpunk")]
 pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     tx: PtrUR,
     ufvk: PtrString,
     seed_fingerprint: PtrBytes,
+    vault_key: PtrString,
     account_index: u32,
     disabled: bool,
     over_usb: bool,
@@ -131,6 +140,20 @@ pub unsafe extern "C" fn check_zcash_tx_cypherpunk(
     let ufvk_text = unsafe { recover_c_char(ufvk) };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
+    #[cfg(feature = "zcash-hw-key")]
+    if hw_key::handles(&data) {
+        let vault_key = recover_vault_key(vault_key);
+        let vault_key = vault_key.as_deref();
+        return match hw_key::check(&data, &ufvk_text, vault_key, account_index, over_usb) {
+            Ok(review) => {
+                let mut checked = ZcashCheckedPczt::new(data);
+                checked.hw_key_sighash = review.sighash;
+                *checked_pczt = checked.c_ptr();
+                TransactionCheckResult::new().c_ptr()
+            }
+            Err(e) => TransactionCheckResult::from(e).c_ptr(),
+        };
+    }
     if bonsai::handles(&data) {
         return match bonsai::check(
             &data,
@@ -220,9 +243,18 @@ pub unsafe extern "C" fn parse_zcash_tx_cypherpunk(
     let ufvk_text = unsafe { recover_c_char(ufvk) };
     let seed_fingerprint = extract_array!(seed_fingerprint, u8, 32);
     let seed_fingerprint = seed_fingerprint.try_into().unwrap();
+    #[cfg(feature = "zcash-hw-key")]
+    if hw_key::handles(bytes) {
+        let vault_key = recover_vault_key(vault_key);
+        let vault_key = vault_key.as_deref();
+        return match hw_key::display(bytes, &ufvk_text, vault_key, &checked.hw_key_sighash) {
+            Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
+            Err(e) => TransactionParseResult::from(e).c_ptr(),
+        };
+    }
     // The check bound a Bonsai request to the device's only Zcash account, account 0.
     if bonsai::handles(bytes) {
-        let vault_key = (!vault_key.is_null()).then(|| unsafe { recover_c_char(vault_key) });
+        let vault_key = recover_vault_key(vault_key);
         return match bonsai::display(bytes, seed_fingerprint, 0, &ufvk_text, vault_key.as_deref()) {
             Ok(display) => TransactionParseResult::success(display.c_ptr()).c_ptr(),
             Err(e) => TransactionParseResult::from(e).c_ptr(),
@@ -833,6 +865,16 @@ unsafe fn sign_zcash_tx_cypherpunk_dynamic(
                     return UREncodeResult::from(RustCError::MasterFingerprintMismatch).c_ptr();
                 }
                 let signed = 'sign: {
+                    #[cfg(feature = "zcash-hw-key")]
+                    if hw_key::handles(pczt_bytes) {
+                        break 'sign hw_key::sign(
+                            pczt_bytes,
+                            &checked.hw_key_sighash,
+                            account_index,
+                            seed,
+                            over_usb,
+                        );
+                    }
                     if bonsai::handles(pczt_bytes) {
                         break 'sign bonsai::sign(
                             pczt_bytes,
@@ -1621,6 +1663,8 @@ pub enum ZcashAddressVerification {
     ZcashVaultOwned,
     ZcashVaultNotOwned,
     ZcashVaultUnavailable,
+    /// An address from before the key switch, of a wallet with a hardware wallet key.
+    ZcashOldAddressOwned,
 }
 
 #[cfg(feature = "cypherpunk")]
@@ -1633,7 +1677,8 @@ pub unsafe extern "C" fn zcash_address_qr_text(data: PtrUR) -> *const c_char {
 }
 
 /// Checks a scanned Mainnet address against the account. A Unified Address is checked
-/// against `ufvk`. A PQ address, which starts with `tu`, is checked against the vault whose
+/// against `ufvk` and, when the wallet has a hardware wallet key, against the viewing key
+/// that the device derives from both. A PQ address, which starts with `tu`, is checked against the vault whose
 /// stored key is `vault_key`, which may be null.
 #[cfg(feature = "cypherpunk")]
 #[no_mangle]
@@ -1667,7 +1712,12 @@ pub unsafe extern "C" fn verify_zcash_address(
             .and_then(|(ok, key)| ok.then_some(key));
         return bonsai::verify_vault(vault_key.as_deref(), &text);
     }
-    match app_zcash::address_verification::verify(&MainNetwork, &key, &text) {
+    let result = app_zcash::address_verification::verify(&MainNetwork, &key, &text);
+    #[cfg(feature = "zcash-hw-key")]
+    if let Some(result) = hw_key::verify_address(&key, &text, &result) {
+        return result;
+    }
+    match result {
         VerificationResult::Owned => ZcashAddressOwned,
         VerificationResult::NotOwned => ZcashAddressNotOwned,
         VerificationResult::InvalidAddress => ZcashAddressInvalid,

@@ -39,6 +39,12 @@
 #define ZCASH_BONSAI_KEY_BLOB_LEN           226
 #define ZCASH_BONSAI_KEY_JSON_KEY           "zcash_bonsai_main_key"
 #endif
+#ifdef FEATURE_ZCASH_HW_KEY
+#define ZCASH_HW_KEY_PAIRING_HEX_LEN        (ZCASH_HW_KEY_PAIRING_LEN * 2)
+// "z3", the hex IV (16 bytes) and the hex ciphertext of the hex pairing values padded to 144 bytes.
+#define ZCASH_HW_KEY_PAIRING_BLOB_LEN       322
+#define ZCASH_HW_KEY_PAIRING_JSON_KEY       "zcash_hw_key_pairing"
+#endif
 
 typedef struct {
     char *value;
@@ -82,6 +88,10 @@ static bool IsZcashBonsaiSupportedForCurrentMnemonic(void);
 static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen);
 static int32_t EncryptZcashBonsaiKey(const uint8_t *cacheKey);
 static bool DecryptZcashBonsaiKey(const uint8_t *cacheKey);
+#ifdef FEATURE_ZCASH_HW_KEY
+static int32_t EncryptZcashHwKeyPairing(const uint8_t *cacheKey);
+static bool DecryptZcashHwKeyPairing(const uint8_t *cacheKey);
+#endif
 #endif
 #endif
 #ifdef CYPHERPUNK_VERSION
@@ -338,6 +348,18 @@ static char g_zcashBonsaiKey[ZCASH_BONSAI_KEY_HEX_LEN + 1] = {0};
 // The stored copy, encrypted under the Zcash cache key like the UFVK, so the flash of a locked
 // device doesn't give the vault address away.
 static char g_zcashBonsaiKeyBlob[ZCASH_BONSAI_KEY_BLOB_LEN + 1] = {0};
+#endif
+#ifdef FEATURE_ZCASH_HW_KEY
+// The stored record of the hardware wallet key switch's Bonsai key: its public key, its top tree's
+// leaves and a MAC under a key from the seed.
+#define ZCASH_HW_KEY_RECORD_LEN                 18505
+// That key's public key then the trapdoor secret `s`, which pairing hands the phone, or all
+// zero.
+// Only set at unlock, from the stored copy or from a record that passed its MAC.
+static uint8_t g_zcashHwKeyPairing[ZCASH_HW_KEY_PAIRING_LEN] = {0};
+static bool g_zcashHwKeyPairingValid = false;
+// The stored copy, encrypted like the vault key's. It spares each unlock the seed and the record.
+static char g_zcashHwKeyPairingBlob[ZCASH_HW_KEY_PAIRING_BLOB_LEN + 1] = {0};
 #endif
 
 // 1.0.1 support slip39 for ada
@@ -1343,6 +1365,10 @@ int32_t RegenerateZcashUFVKV3(uint8_t accountIndex, const uint8_t *seed, int see
         // The vault key moves to the new cache key in the same save. If that fails its copy is
         // dropped, and the next unlock derives it again.
         (void)EncryptZcashBonsaiKey(cacheKey);
+#ifdef FEATURE_ZCASH_HW_KEY
+        // So do the hardware wallet key's pairing values.
+        (void)EncryptZcashHwKeyPairing(cacheKey);
+#endif
     }
     CLEAR_ARRAY(cacheKey);
     ret = ReplaceStoredZcashUFVK(accountIndex, encryptResult);
@@ -1397,6 +1423,121 @@ int32_t LoadCurrentZcashBonsaiKey(uint8_t accountIndex, const char *password, co
     CLEAR_ARRAY(seed);
     GuiApiEmitSignal(SIG_END_GENERATE_XPUB, NULL, 0);
     return ret;
+}
+#endif
+
+#ifdef FEATURE_ZCASH_HW_KEY
+/// Reads account `accountIndex`'s stored hardware wallet key record. A short or failed read
+/// leaves zeros, which fail the MAC.
+static void ReadZcashHwKeyRecord(uint8_t accountIndex, uint8_t *record)
+{
+    memset_s(record, ZCASH_HW_KEY_RECORD_LEN, 0, ZCASH_HW_KEY_RECORD_LEN);
+    Gd25FlashReadBuffer(SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + accountIndex * SPI_FLASH_ADDR_EACH_SIZE,
+                        record, ZCASH_HW_KEY_RECORD_LEN);
+}
+
+/// Replaces account `accountIndex`'s stored hardware wallet key record with `record`.
+static int32_t WriteZcashHwKeyRecord(uint8_t accountIndex, const uint8_t *record)
+{
+    uint32_t addr = SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY + accountIndex * SPI_FLASH_ADDR_EACH_SIZE;
+    for (uint32_t sector = addr; sector < addr + SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY;
+            sector += GD25QXX_SECTOR_SIZE) {
+        int32_t ret = Gd25FlashSectorErase(sector);
+        if (ret != SUCCESS_CODE) {
+            return ret;
+        }
+    }
+    return Gd25FlashWriteBuffer(addr, record, ZCASH_HW_KEY_RECORD_LEN) == ZCASH_HW_KEY_RECORD_LEN ?
+           SUCCESS_CODE : ERR_GENERAL_FAIL;
+}
+
+/// Loads the pairing values of the hardware wallet key switch's Bonsai key into RAM by decrypting
+/// the stored copy with `cacheKey`. Without a readable copy, checks the key's stored record
+/// against the seed, which takes seconds, and saves its values encrypted. When the record is
+/// missing too, as on the first unlock after setup, or fails its MAC, builds the key from the seed
+/// and stores a new record. Signing checks the record itself. Does nothing for a passphrase wallet
+/// or an account without Zcash. A 12 or 18-word seed gets a key, unlike for transparent Bonsai,
+/// since its shielded notes have to move to one too.
+int32_t LoadCurrentZcashHwKey(uint8_t accountIndex, const char *password, const uint8_t *cacheKey)
+{
+    ASSERT(accountIndex <= 2);
+    CLEAR_ARRAY(g_zcashHwKeyPairing);
+    g_zcashHwKeyPairingValid = false;
+    if (GetIsTempAccount() || !IsZcashSupportedForCurrentMnemonic() ||
+            DecryptZcashHwKeyPairing(cacheKey)) {
+        return SUCCESS_CODE;
+    }
+
+    uint8_t *record = EXT_MALLOC(ZCASH_HW_KEY_RECORD_LEN);
+    if (record == NULL) {
+        return ERR_GENERAL_FAIL;
+    }
+    uint8_t seed[SEED_LEN] = {0};
+    int seedLen = GetCurrentAccountSeedLen();
+    int32_t ret;
+    do {
+        ret = GetAccountSeed(accountIndex, seed, password);
+        CHECK_ERRCODE_BREAK("load seed for zcash hw key", ret);
+        ReadZcashHwKeyRecord(accountIndex, record);
+        int32_t opened = zcash_hw_key_open(seed, seedLen, record, ZCASH_HW_KEY_RECORD_LEN,
+                                           g_zcashHwKeyPairing, sizeof(g_zcashHwKeyPairing));
+        if (opened == 0) {
+            break;
+        }
+        if (opened < 0) {
+            ret = ERR_GENERAL_FAIL;
+            break;
+        }
+        // 1: nothing stored, 2: failed MAC, 3: passed its MAC but malformed.
+        printf("zcash hw key record unusable (%d), rebuilding\r\n", (int)opened);
+        GuiApiEmitSignal(SIG_START_GENERATE_XPUB, NULL, 0);
+        ret = zcash_hw_key_build(seed, seedLen, record, ZCASH_HW_KEY_RECORD_LEN,
+                                 g_zcashHwKeyPairing, sizeof(g_zcashHwKeyPairing)) == 0 ?
+              WriteZcashHwKeyRecord(accountIndex, record) : ERR_GENERAL_FAIL;
+        GuiApiEmitSignal(SIG_END_GENERATE_XPUB, NULL, 0);
+    } while (0);
+    CLEAR_ARRAY(seed);
+    EXT_FREE(record);
+    g_zcashHwKeyPairingValid = ret == SUCCESS_CODE;
+    if (!g_zcashHwKeyPairingValid) {
+        CLEAR_ARRAY(g_zcashHwKeyPairing);
+        return ret;
+    }
+    // Without the copy the key still works, and the next unlock takes this path again.
+    if (EncryptZcashHwKeyPairing(cacheKey) != SUCCESS_CODE ||
+            SaveCurrentPublicInfoToFlash(
+                accountIndex, SPI_FLASH_ADDR_USER1_DATA + accountIndex * SPI_FLASH_ADDR_EACH_SIZE) != SUCCESS_CODE) {
+        printf("zcash hw key pairing save failed\r\n");
+    }
+    return SUCCESS_CODE;
+}
+
+/// Reads the current account's stored hardware wallet key record into `record`, for signing.
+/// Returns 0, or nonzero for a buffer of the wrong size.
+int32_t ReadCurrentZcashHwKeyRecord(uint8_t *record, uint32_t len)
+{
+    if (len != ZCASH_HW_KEY_RECORD_LEN) {
+        return ERR_GENERAL_FAIL;
+    }
+    ReadZcashHwKeyRecord(GetCurrentAccountIndex(), record);
+    return SUCCESS_CODE;
+}
+
+/// Replaces the current account's stored hardware wallet key record with `record`, which signing
+/// rebuilt because the stored one failed. Returns 0, or nonzero when it can't.
+int32_t WriteCurrentZcashHwKeyRecord(const uint8_t *record, uint32_t len)
+{
+    if (len != ZCASH_HW_KEY_RECORD_LEN) {
+        return ERR_GENERAL_FAIL;
+    }
+    return WriteZcashHwKeyRecord(GetCurrentAccountIndex(), record);
+}
+
+/// The public key then `r` of the current account's hardware wallet key, or NULL before unlock
+/// or for an account without one.
+const uint8_t *GetCurrentAccountZcashHwKeyPairing(void)
+{
+    return g_zcashHwKeyPairingValid ? g_zcashHwKeyPairing : NULL;
 }
 #endif
 
@@ -1575,6 +1716,9 @@ int32_t DeleteAccountPublicInfoFlash(uint8_t accountIndex)
         {SPI_FLASH_ADDR_USER1_MUTABLE_DATA, SPI_FLASH_SIZE_USER1_MUTABLE_DATA},
         {SPI_FLASH_ADDR_USER1_MULTI_SIG_DATA, SPI_FLASH_SIZE_USER1_MULTI_SIG_DATA},
         {SPI_FLASH_RSA_USER1_DATA, SPI_FLASH_RSA_SIZE_USER1_DATA},
+#ifdef CYPHERPUNK_VERSION
+        {SPI_FLASH_ADDR_USER1_ZCASH_HW_KEY, SPI_FLASH_SIZE_USER1_ZCASH_HW_KEY},
+#endif
     };
     int32_t result = SUCCESS_CODE;
     for (uint32_t i = 0; i < sizeof(regions) / sizeof(regions[0]); i++) {
@@ -1793,6 +1937,19 @@ static int GetChainTableSizeFromJson(cJSON *keyJson)
 #endif
 }
 
+#ifdef CYPHERPUNK_VERSION
+/// Copies the z3 blob of `blobLen` characters stored under `name` into `blob`, which has room for
+/// its terminator. Leaves `blob` alone when it is missing or malformed.
+static void ReadZcashKeyBlob(cJSON *rootJson, const char *name, char *blob, uint32_t blobLen)
+{
+    cJSON *item = cJSON_GetObjectItem(rootJson, name);
+    if (cJSON_IsString(item) && strncmp(item->valuestring, "z3", 2) == 0 &&
+            IsHexStringWithLen(item->valuestring + 2, blobLen - 2)) {
+        strcpy_s(blob, blobLen + 1, item->valuestring);
+    }
+}
+#endif
+
 static bool GetPublicKeyFromJsonString(const char *string)
 {
     cJSON *rootJson = NULL, *keyJson, *chainJson;
@@ -1810,6 +1967,11 @@ static bool GetPublicKeyFromJsonString(const char *string)
 #ifdef CYPHERPUNK_VERSION
     CLEAR_ARRAY(g_zcashBonsaiKey);
     CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
+#endif
+#ifdef FEATURE_ZCASH_HW_KEY
+    CLEAR_ARRAY(g_zcashHwKeyPairing);
+    g_zcashHwKeyPairingValid = false;
+    CLEAR_ARRAY(g_zcashHwKeyPairingBlob);
 #endif
     do {
         rootJson = cJSON_Parse(string);
@@ -1834,11 +1996,10 @@ static bool GetPublicKeyFromJsonString(const char *string)
 #endif
 #ifdef CYPHERPUNK_VERSION
         // A missing or malformed key is derived again at the next unlock.
-        cJSON *bonsaiKeyJson = cJSON_GetObjectItem(rootJson, ZCASH_BONSAI_KEY_JSON_KEY);
-        if (cJSON_IsString(bonsaiKeyJson) && strncmp(bonsaiKeyJson->valuestring, "z3", 2) == 0 &&
-                IsHexStringWithLen(bonsaiKeyJson->valuestring + 2, ZCASH_BONSAI_KEY_BLOB_LEN - 2)) {
-            strcpy_s(g_zcashBonsaiKeyBlob, sizeof(g_zcashBonsaiKeyBlob), bonsaiKeyJson->valuestring);
-        }
+        ReadZcashKeyBlob(rootJson, ZCASH_BONSAI_KEY_JSON_KEY, g_zcashBonsaiKeyBlob, ZCASH_BONSAI_KEY_BLOB_LEN);
+#endif
+#ifdef FEATURE_ZCASH_HW_KEY
+        ReadZcashKeyBlob(rootJson, ZCASH_HW_KEY_PAIRING_JSON_KEY, g_zcashHwKeyPairingBlob, ZCASH_HW_KEY_PAIRING_BLOB_LEN);
 #endif
         keyJson = cJSON_GetObjectItem(rootJson, "key");
         if (keyJson == NULL) {
@@ -1909,6 +2070,11 @@ static char *GetJsonStringFromPublicKey(void)
         cJSON_AddItemToObject(rootJson, ZCASH_BONSAI_KEY_JSON_KEY, cJSON_CreateString(g_zcashBonsaiKeyBlob));
     }
 #endif
+#ifdef FEATURE_ZCASH_HW_KEY
+    if (g_zcashHwKeyPairingBlob[0] != '\0') {
+        cJSON_AddItemToObject(rootJson, ZCASH_HW_KEY_PAIRING_JSON_KEY, cJSON_CreateString(g_zcashHwKeyPairingBlob));
+    }
+#endif
     cJSON_AddItemToObject(rootJson, "key", chainsJson);
     retStr = cJSON_PrintBuffered(rootJson, SPI_FLASH_SIZE_USER1_DATA - 4, 0);
     RemoveFormatChar(retStr);
@@ -1926,6 +2092,11 @@ static void FreePublicKeyRam(void)
 #ifdef CYPHERPUNK_VERSION
     CLEAR_ARRAY(g_zcashBonsaiKey);
     CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
+#endif
+#ifdef FEATURE_ZCASH_HW_KEY
+    CLEAR_ARRAY(g_zcashHwKeyPairing);
+    g_zcashHwKeyPairingValid = false;
+    CLEAR_ARRAY(g_zcashHwKeyPairingBlob);
 #endif
     for (uint32_t i = 0; i < XPUB_TYPE_NUM; i++) {
         if (g_accountPublicInfo[i].value != NULL) {
@@ -1993,26 +2164,26 @@ static int32_t CalculateAndStoreZcashBonsaiKey(uint8_t *seed, int seedLen)
     return ret;
 }
 
-/// Encrypts the vault key in RAM under `cacheKey`, in the UFVK's z3 format, as the copy to save
-/// with the public info. With no key in RAM there is no copy.
-static int32_t EncryptZcashBonsaiKey(const uint8_t *cacheKey)
+/// Encrypts the hex string `hex` under `cacheKey`, in the UFVK's z3 format, into `blob` as the
+/// copy to save with the public info. `blobLen` is the blob's exact length, without the terminator
+/// that `blob` has room for. An empty `hex` or a failure leaves `blob` empty.
+static int32_t EncryptZcashKeyHex(const char *hex, const uint8_t *cacheKey, char *blob, uint32_t blobLen)
 {
-    CLEAR_ARRAY(g_zcashBonsaiKeyBlob);
-    if (g_zcashBonsaiKey[0] == '\0') {
+    memset_s(blob, blobLen + 1, 0, blobLen + 1);
+    if (hex[0] == '\0') {
         return SUCCESS_CODE;
     }
     uint8_t iv[16];
     TrngGet(iv, sizeof(iv));
     SimpleResponse_c_char *response = rust_encrypt_ufvk_blob_v3(
-            g_zcashBonsaiKey, (uint8_t *)cacheKey, AES_KEY_LEN, iv, sizeof(iv));
+            (char *)hex, (uint8_t *)cacheKey, AES_KEY_LEN, iv, sizeof(iv));
     CLEAR_ARRAY(iv);
     if (response == NULL) {
         return ERR_GENERAL_FAIL;
     }
     int32_t ret = response->error_code;
-    if (ret == SUCCESS_CODE &&
-            strnlen_s(response->data, sizeof(g_zcashBonsaiKeyBlob)) == ZCASH_BONSAI_KEY_BLOB_LEN) {
-        strcpy_s(g_zcashBonsaiKeyBlob, sizeof(g_zcashBonsaiKeyBlob), response->data);
+    if (ret == SUCCESS_CODE && strnlen_s(response->data, blobLen + 1) == blobLen) {
+        strcpy_s(blob, blobLen + 1, response->data);
     } else if (ret == SUCCESS_CODE) {
         ret = ERR_GENERAL_FAIL;
     }
@@ -2020,27 +2191,65 @@ static int32_t EncryptZcashBonsaiKey(const uint8_t *cacheKey)
     return ret;
 }
 
-/// Decrypts the stored vault key with `cacheKey` into RAM. Returns false when there is no stored
-/// copy or it doesn't decrypt to a key.
-static bool DecryptZcashBonsaiKey(const uint8_t *cacheKey)
+/// Decrypts what `EncryptZcashKeyHex` made with `cacheKey` into `hex`, which has room for `hexLen`
+/// characters and a terminator. Returns false and leaves `hex` empty when `blob` is empty or
+/// doesn't decrypt to exactly `hexLen` hex characters.
+static bool DecryptZcashKeyHex(const char *blob, const uint8_t *cacheKey, char *hex, uint32_t hexLen)
 {
-    CLEAR_ARRAY(g_zcashBonsaiKey);
-    if (g_zcashBonsaiKeyBlob[0] == '\0') {
+    memset_s(hex, hexLen + 1, 0, hexLen + 1);
+    if (blob[0] == '\0') {
         return false;
     }
     SimpleResponse_c_char *response = rust_decrypt_ufvk_blob_v3(
-            g_zcashBonsaiKeyBlob, (uint8_t *)cacheKey, AES_KEY_LEN);
+            (char *)blob, (uint8_t *)cacheKey, AES_KEY_LEN);
     if (response == NULL) {
         return false;
     }
-    if (response->error_code == SUCCESS_CODE &&
-            IsHexStringWithLen(response->data, ZCASH_BONSAI_KEY_HEX_LEN)) {
-        strcpy_s(g_zcashBonsaiKey, sizeof(g_zcashBonsaiKey), response->data);
+    if (response->error_code == SUCCESS_CODE && IsHexStringWithLen(response->data, hexLen)) {
+        strcpy_s(hex, hexLen + 1, response->data);
     }
     ClearSensitiveCString(response->data);
     free_simple_response_c_char(response);
-    return g_zcashBonsaiKey[0] != '\0';
+    return hex[0] != '\0';
 }
+
+/// Encrypts the vault key in RAM under `cacheKey`. With no key in RAM there is no copy.
+static int32_t EncryptZcashBonsaiKey(const uint8_t *cacheKey)
+{
+    return EncryptZcashKeyHex(g_zcashBonsaiKey, cacheKey, g_zcashBonsaiKeyBlob, ZCASH_BONSAI_KEY_BLOB_LEN);
+}
+
+/// Decrypts the stored vault key with `cacheKey` into RAM. Returns false when it can't.
+static bool DecryptZcashBonsaiKey(const uint8_t *cacheKey)
+{
+    return DecryptZcashKeyHex(g_zcashBonsaiKeyBlob, cacheKey, g_zcashBonsaiKey, ZCASH_BONSAI_KEY_HEX_LEN);
+}
+
+#ifdef FEATURE_ZCASH_HW_KEY
+/// Encrypts the pairing values in RAM under `cacheKey`. With none in RAM there is no copy.
+static int32_t EncryptZcashHwKeyPairing(const uint8_t *cacheKey)
+{
+    char hex[ZCASH_HW_KEY_PAIRING_HEX_LEN + 1] = {0};
+    if (g_zcashHwKeyPairingValid) {
+        ByteArrayToHexStr(g_zcashHwKeyPairing, sizeof(g_zcashHwKeyPairing), hex);
+    }
+    int32_t ret = EncryptZcashKeyHex(hex, cacheKey, g_zcashHwKeyPairingBlob, ZCASH_HW_KEY_PAIRING_BLOB_LEN);
+    CLEAR_ARRAY(hex);
+    return ret;
+}
+
+/// Decrypts the stored pairing values with `cacheKey` into RAM. Returns false when it can't.
+static bool DecryptZcashHwKeyPairing(const uint8_t *cacheKey)
+{
+    char hex[ZCASH_HW_KEY_PAIRING_HEX_LEN + 1] = {0};
+    g_zcashHwKeyPairingValid = DecryptZcashKeyHex(g_zcashHwKeyPairingBlob, cacheKey, hex, ZCASH_HW_KEY_PAIRING_HEX_LEN);
+    if (g_zcashHwKeyPairingValid) {
+        StrToHex(g_zcashHwKeyPairing, hex);
+    }
+    CLEAR_ARRAY(hex);
+    return g_zcashHwKeyPairingValid;
+}
+#endif
 
 /// The hex public key of the vault, Bonsai receiver 0 of Zcash account 0 on Mainnet, which the
 /// account's public info keeps encrypted so the device can show and recognize the vault without

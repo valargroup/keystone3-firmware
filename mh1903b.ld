@@ -101,10 +101,10 @@ SECTIONS
 
     .stack :
     {
-        . = ALIGN(4);
+        /* The Arm calling convention needs an 8-byte aligned stack. */
+        . = ALIGN(8);
         _sstack = .;
         . = . + 0x2000;
-        . = ALIGN(4);
         _estack = .;
     } > SRAM
 

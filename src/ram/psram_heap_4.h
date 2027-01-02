@@ -11,6 +11,7 @@ void *PsramMalloc(size_t xWantedSize);
 void PsramFree(void *pv);
 size_t PsramGetFreeHeapSize(void);
 size_t PsramGetMinimumEverFreeHeapSize(void);
+size_t PsramGetLargestFreeBlockSize(void);
 size_t PsramGetTotalSize(void);
 
 #endif

@@ -109,7 +109,12 @@ void GuiZcashOverviewWithDataAndHeight(lv_obj_t *parent, DisplayPczt *data, lv_c
         last_view = CreateTransactionItemView(container, _("Warning"), _("This transaction contains Sapling spends or outputs. Keystone does not support Sapling spend signing and output checking. Please take care of the potential risks."), last_view);
     }
 
-    last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
+    if (strlen(data->total_transfer_value) > 0) {
+        last_view = CreateTransactionItemView(container, _("Amount"), data->total_transfer_value, last_view);
+    }
+    if (data->kept_value != NULL) {
+        last_view = CreateTransactionItemView(container, _("Moved to new keys"), data->kept_value, last_view);
+    }
     last_view = CreateTransactionItemView(container, _("Fee"), data->fee_value, last_view);
 
     if (data->transparent != NULL) {
@@ -366,7 +371,7 @@ PtrT_TransactionCheckResult GuiGetZcashCheckResult(bool overUsb)
     char ufvk[ZCASH_UFVK_BUFFER_SIZE] = {0};
     GetZcashUFVK(GetCurrentAccountIndex(), ufvk);
     bool shortSeed = GetCurrentAccountEntropyLen() < 32;
-    return check_zcash_tx_cypherpunk(data, ufvk, sfp, zcash_account_index,
+    return check_zcash_tx_cypherpunk(data, ufvk, sfp, (char *)GetCurrentAccountZcashBonsaiKey(), zcash_account_index,
                                      !IsZcashSupportedForCurrentMnemonic(), overUsb, shortSeed, GetIsTempAccount(), &g_checkedPczt);
 #endif
 }
