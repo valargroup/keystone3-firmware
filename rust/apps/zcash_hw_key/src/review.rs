@@ -782,7 +782,7 @@ mod tests {
     fn hybrid_address(recipient: &Address, scheme: u8) -> String {
         let mut data = recipient.to_raw_address_bytes().to_vec();
         data.push(scheme);
-        data.resize(1_613, 0);
+        data.resize(1_612, 0);
         let typecode = hybrid::TYPECODE;
         let receiver = unified::Uitem::Data(unified::Receiver::Unknown { typecode, data });
         // This version of the crate doesn't know that such a receiver is shielded.
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(
             built,
             [
-                "85c631769ccd572cdd1b597c6f60d68c6d43af3bfafeb13a8a261a01341f865e",
+                "f1fc297ea2c0e012c82b4828d7f8a1d23b50bb9ec6b3108a9cad202b5fb5f6fd",
                 "f3c79f7adc2f887739aa78f574c75c10fe523ce5ec19e08513e4c02ba5d2f39e"
             ]
         );
